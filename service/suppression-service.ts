@@ -39,7 +39,6 @@ export async function applyNewsletterSuppression(event: NotificationEvent, db?: 
     if (result.active) {
         log.warn({
             siteId: message.newsletterBatch.siteId,
-            email: message.toEmail,
             reason: result.reason,
             failureCount: result.failureCount,
         }, "recipient added to local suppression list")

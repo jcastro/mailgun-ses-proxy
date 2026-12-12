@@ -102,7 +102,7 @@ export async function getNewsletterSentRecipients(batchId: string) {
         where: { newsletterBatchId: batchId },
         select: { toEmail: true },
     })
-    return new Set(rows.map(row => row.toEmail))
+    return new Set(rows.map(row => normalizeEmailAddress(row.toEmail)))
 }
 
 export async function getActiveSuppressedRecipients(siteId: string, emails: string[]) {
@@ -208,9 +208,9 @@ export async function upsertRecipientSuppression({
     return result
 }
 
-export async function getNewsletterContent(newsletterBatchId: string) {
+export async function getNewsletterContent(newsletterBatchId: string, siteId: string) {
     const result = await prisma.newsletterBatch.findUnique({
-        where: { id: newsletterBatchId },
+        where: { id: newsletterBatchId, siteId },
         select: { contents: true }
     })
     return result && result.contents ? JSON.parse(result.contents) : null
@@ -233,7 +233,8 @@ export async function saveSystemEmailEvent(event: NotificationEvent) {
 
 export async function getNewsletterMessage(messageId: string) {
     return prisma.newsletterMessages.findUnique({
-        where: { messageId }
+        where: { messageId },
+        select: { id: true },
     })
 }
 

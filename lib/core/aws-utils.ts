@@ -319,6 +319,7 @@ const awsToMailgunType = {
 }
 
 export interface NotificationEvent {
+    destination?: string
     notificationId: string
     type: string
     messageId: string
@@ -556,6 +557,7 @@ export function parseNotificationEvent(messageId: string, inputEvent: string): N
         messageId: event.mail.messageId.replace(/^<|>$/g, "").split("@")[0],
         timestamp: normalizeEventTimestamp(getEventTimestamp(event), new Date()),
         tags: normalizeSESTags(event),
+        destination: event.mail.destination?.length === 1 ? event.mail.destination[0] : undefined,
         raw: inputEvent,
     }
 }

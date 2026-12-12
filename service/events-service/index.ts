@@ -1,6 +1,7 @@
 import { createEventProcessor } from "@/lib/core/event-processor"
 import { getNewsletterMessage, saveNewsletterNotification, prisma } from "../database/db"
 import { applyNewsletterSuppression } from "../suppression-service"
+import { recoverDispatch } from "../database/dispatch"
 
 function isGhostNewsletterEvent(event: Parameters<typeof saveNewsletterNotification>[0]) {
     return Boolean(event.tags.siteId?.length && event.tags.batchId?.length)
@@ -32,6 +33,7 @@ async function saveNewsletterNotificationWithSuppression(event: Parameters<typeo
 export const handleNewsletterEmailEvent = createEventProcessor({
     name: "newsletter-events",
     lookupMessage: getNewsletterMessage,
+    recoverMessage: recoverDispatch,
     saveNotification: saveNewsletterNotificationWithSuppression,
     shouldProcessEvent: isGhostNewsletterEvent,
 })

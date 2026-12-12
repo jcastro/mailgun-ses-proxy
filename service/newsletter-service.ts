@@ -16,6 +16,9 @@ import { normalizeEmailAddress } from "../lib/core/email-address"
 import logger from "../lib/core/logger"
 import { QUEUE_URL, sesNewsletterClient, sqsClient } from "./aws/awsHelper"
 import {
+    Acceptance, confirmDispatches, deliveryKey, DISPATCH_TAG, releaseRejected, reserveDispatches,
+} from "./database/dispatch"
+import {
     createNewsletterBatchEntry,
     createNewsletterEntry,
     createNewsletterErrorEntry,
@@ -124,7 +127,7 @@ export async function validateAndSend(message: Message) {
     const from = message.MessageAttributes?.["from"]?.StringValue
 
     if (!batchId || !siteId || !from) {
-        log.error({ message: safeStringify(message) }, "invalid or incomplete SQS message, discarding")
+        log.error({ messageId: message.MessageId }, "invalid or incomplete SQS message, discarding")
         return "delete" as const
     }
 
@@ -148,7 +151,7 @@ export async function validateAndSend(message: Message) {
  * Throws if any recipients fail, so the SQS message is kept for retry.
  */
 async function processBatch(siteId: string, newsletterBatchId: string) {
-    const contents = await getNewsletterContent(newsletterBatchId)
+    const contents = await getNewsletterContent(newsletterBatchId, siteId)
     if (!contents) {
         throw new Error(`Newsletter batch not found: ${newsletterBatchId}`)
     }
@@ -196,14 +199,14 @@ async function processBatch(siteId: string, newsletterBatchId: string) {
     try {
         for (const prepared of preparePayloadIterator(contents, siteId, { deferContent: bulkEnabled })) {
             emailCount++
-            const toEmail = getPreparedToEmail(prepared)
+            const toEmail = normalizeEmailAddress(getPreparedToEmail(prepared))
             if (!toEmail || alreadyQueuedOrSent.has(toEmail)) {
                 skippedCount++
                 continue
             }
 
             alreadyQueuedOrSent.add(toEmail)
-            const suppression = suppressedRecipients.get(normalizeEmailAddress(toEmail))
+            const suppression = suppressedRecipients.get(toEmail)
             if (suppression) {
                 suppressedCount++
                 await recordSuppressedRecipient(prepared, suppression, newsletterBatchId, siteId, emailBatchId)
@@ -299,7 +302,6 @@ async function recordSuppressedRecipient(
     })
 
     log.warn({
-        toEmail,
         siteId,
         emailBatchId,
         reason: suppression.reason,
@@ -310,6 +312,21 @@ async function recordSuppressedRecipient(
 
 // ─── Internal: SES Send Helpers ──────────────────────────────
 
+interface ClaimedRecipient {
+    prepared: PreparedEmail
+    id: string
+}
+
+function isBulkSendPermissionError(error: unknown) {
+    return error instanceof Error && error.name === "AccessDeniedException"
+        && (error.message.includes("SendBulkEmail") || error.message.includes("SendBulkTemplatedEmail"))
+}
+
+function isExplicitRejection(error: unknown) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
+    return status !== undefined && status >= 400 && status < 500 && status !== 408
+}
+
 async function sendPreparedBatch(
     contents: MailgunMessage,
     batch: PreparedEmail[],
@@ -318,126 +335,96 @@ async function sendPreparedBatch(
     emailBatchId: string,
     bulkEnabled: boolean
 ) {
-    if (bulkEnabled && batch.length > 1) {
+    const preview = getBoolean(contents["o:testmode"], false)
+    const keys = batch.map(item => deliveryKey(siteId, emailBatchId, newsletterBatchId, getPreparedToEmail(item), preview))
+    const { owned, pending } = await reserveDispatches(newsletterBatchId, keys)
+    const claimed = batch.flatMap((prepared, index) => {
+        const id = owned[index]
+        return id ? [{ prepared, id }] : []
+    })
+    if (claimed.length) {
+        const bulk = bulkEnabled && claimed.length > 1
+        let results: { Status?: string, MessageId?: string, Error?: string }[]
         try {
-            await sendBulkEmailBatch(contents, batch, newsletterBatchId, siteId, emailBatchId)
-            return
+            results = await submitToSes(contents, claimed, bulk)
         } catch (error) {
-            if (!isBulkSendPermissionError(error)) throw error
-
-            log.warn({
-                err: error,
-                batchSize: batch.length,
-                siteId,
-                emailBatchId,
-            }, "SES bulk send is not authorized, falling back to individual sends")
-        }
-    }
-
-    for (const prepared of batch) {
-        await sendSingleEmail(prepared, newsletterBatchId, siteId, emailBatchId)
-    }
-}
-
-async function recordNewsletterSuccess(
-    prepared: PreparedEmail,
-    messageId: string,
-    newsletterBatchId: string,
-    siteId: string
-) {
-    const { toEmail, recipientData, formattedContents } = getPreparedRecipientData(prepared)
-    await createNewsletterEntry(messageId, newsletterBatchId, toEmail, recipientData, formattedContents)
-    log.info({ messageId, toEmail, siteId }, "email sent")
-}
-
-async function recordNewsletterFailure(
-    prepared: PreparedEmail,
-    error: unknown,
-    newsletterBatchId: string,
-    siteId: string
-) {
-    const errorId = randomUUID()
-    const { toEmail, recipientData, formattedContents } = getPreparedRecipientData(prepared)
-    log.error({ err: error, errorId, toEmail, siteId }, "SES send failed")
-    await createNewsletterErrorEntry(errorId, String(error), newsletterBatchId, toEmail, recipientData, formattedContents)
-}
-
-function isBulkSendPermissionError(error: unknown) {
-    const name = typeof error === "object" && error && "name" in error ? String(error.name) : ""
-    const message = error instanceof Error ? error.message : String(error)
-    return name === "AccessDeniedException"
-        && (message.includes("SendBulkEmail") || message.includes("SendBulkTemplatedEmail"))
-}
-
-async function sendBulkEmailBatch(
-    contents: MailgunMessage,
-    batch: PreparedEmail[],
-    newsletterBatchId: string,
-    siteId: string,
-    emailBatchId: string
-) {
-    const request = prepareBulkEmailRequest(contents, batch)
-    if (!request) {
-        throw new Error("Bulk SES request could not be prepared")
-    }
-
-    try {
-        const response = await sesNewsletterClient().send(new SendBulkEmailCommand(request))
-        const results = response.BulkEmailEntryResults || []
-        let failedCount = 0
-
-        for (let index = 0; index < batch.length; index++) {
-            const prepared = batch[index]
-            const result = results[index]
-
-            if (result?.Status === "SUCCESS" && result.MessageId) {
-                await recordNewsletterSuccess(prepared, result.MessageId, newsletterBatchId, siteId)
-                continue
+            if (bulk && isBulkSendPermissionError(error)) {
+                // No bulk entry was accepted. Reserve each fallback only when
+                // ready to send it, so a crash cannot strand the rest.
+                await releaseRejected(claimed.map(item => item.id))
+                log.warn({ newsletterBatchId }, "SES bulk permission denied, using individual sends")
+                for (const { prepared } of claimed) {
+                    await sendPreparedBatch(contents, [prepared], newsletterBatchId, siteId, emailBatchId, false)
+                }
+                if (pending) throw new Error("Unconfirmed earlier sends in fallback batch")
+                return
+            } else {
+                if (isExplicitRejection(error)) {
+                    await recordRejections(claimed.map(item => ({ ...item, reason: (error as Error).name })), newsletterBatchId)
+                } else {
+                    log.error({ newsletterBatchId, count: claimed.length }, "Uncertain SES result; reservations retained")
+                }
+                throw error
             }
-
-            failedCount++
-            await recordNewsletterFailure(
-                prepared,
-                result?.Error || result?.Status || "Unknown SES bulk send failure",
-                newsletterBatchId,
-                siteId
-            )
         }
-
-        if (failedCount > 0) {
-            throw new Error(`${failedCount}/${batch.length} SES bulk recipients failed`)
+        // Keep persistence outside the SES catch: MySQL failure is NOT a
+        // rejection. Missing/malformed results also retain their reservations.
+        const accepted: Acceptance[] = []
+        const rejected: (ClaimedRecipient & { reason: string })[] = []
+        for (const [index, item] of claimed.entries()) {
+            const result = results[index]
+            if (result?.Status === "SUCCESS" && result.MessageId) {
+                const { toEmail, recipientData, formattedContents } = getPreparedRecipientData(item.prepared)
+                accepted.push({
+                    id: item.id, newsletterBatchId, toEmail, recipientData,
+                    messageId: result.MessageId, formatedContents: formattedContents,
+                })
+            } else if (result?.Status && result.Status !== "SUCCESS" && !result.MessageId) {
+                rejected.push({ ...item, reason: result.Status })
+            }
         }
-    } catch (error) {
-        if (String(error).includes("SES bulk recipients failed")) throw error
-        if (isBulkSendPermissionError(error)) throw error
-
-        for (const prepared of batch) {
-            await recordNewsletterFailure(prepared, error, newsletterBatchId, siteId)
+        await confirmDispatches(accepted)
+        await recordRejections(rejected, newsletterBatchId)
+        if (accepted.length !== claimed.length) {
+            log.error({
+                newsletterBatchId, accepted: accepted.length, rejected: rejected.length,
+                uncertain: claimed.length - accepted.length - rejected.length,
+            }, "Incomplete SES send")
+            throw new Error("Incomplete SES send")
         }
-        throw error
     }
+    if (pending) throw new Error("Waiting for confirmation of " + pending + " earlier sends")
 }
 
-/**
- * Sends a single email via SES with idempotency protection.
- * - Checks if the recipient was already sent in this batch (prevents duplicates on retry)
- * - On success, records in `newsletterMessages`
- * - On failure, records in `newsletterErrors` and re-throws for the queue to track
- */
-async function sendSingleEmail(
-    prepared: PreparedEmail,
-    newsletterBatchId: string,
-    siteId: string,
-    emailBatchId: string
-) {
-    const { request, recipientVariables } = prepared
+async function submitToSes(contents: MailgunMessage, claimed: ClaimedRecipient[], bulk: boolean) {
+    const client = sesNewsletterClient()
+    const tags = ({ prepared, id }: ClaimedRecipient) => [
+        ...(prepared.request.EmailTags || []),
+        { Name: DISPATCH_TAG, Value: id },
+    ]
+    if (!bulk) {
+        const { MessageId } = await client.send(new SendEmailCommand({
+            ...claimed[0].prepared.request, EmailTags: tags(claimed[0]),
+        }))
+        return [{ Status: "SUCCESS", MessageId }]
+    }
+    const request = prepareBulkEmailRequest(contents, claimed.map(item => item.prepared))
+    if (!request) throw new Error("Bulk SES request could not be prepared")
+    const response = await client.send(new SendBulkEmailCommand({
+        ...request,
+        DefaultEmailTags: undefined,
+        BulkEmailEntries: request.BulkEmailEntries!.map((entry, i) => ({
+            ...entry, ReplacementTags: tags(claimed[i]),
+        })),
+    }))
+    return response.BulkEmailEntryResults || []
+}
 
-    try {
-        const resp = await sesNewsletterClient().send(new SendEmailCommand(request))
-        const messageId = resp.MessageId as string
-        await recordNewsletterSuccess({ request, recipientVariables }, messageId, newsletterBatchId, siteId)
-    } catch (e) {
-        await recordNewsletterFailure({ request, recipientVariables }, e, newsletterBatchId, siteId)
-        throw e // Re-throw so the queue tracks this as a failure
+async function recordRejections(rejections: (ClaimedRecipient & { reason: string })[], newsletterBatchId: string) {
+    if (!rejections.length) return
+    await releaseRejected(rejections.map(row => row.id))
+    for (const { id, prepared, reason } of rejections) {
+        const { toEmail, recipientData, formattedContents } = getPreparedRecipientData(prepared)
+        await createNewsletterErrorEntry(id, reason || "SES rejected request", newsletterBatchId, toEmail, recipientData, formattedContents)
     }
 }
