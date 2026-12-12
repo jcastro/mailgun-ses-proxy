@@ -2,10 +2,10 @@ import { TaskQueue } from "@/lib/task-queue"
 import { MailgunMessage } from "@/types/mailgun"
 import { SendBulkEmailCommand, SendEmailCommand } from "@aws-sdk/client-sesv2"
 import { Message, SendMessageCommand } from "@aws-sdk/client-sqs"
-import { randomUUID } from "node:crypto"
 import { InputError } from "@/lib/input-error"
 import {
-    canPrepareBulkPayload,
+    buildBulkTemplate,
+    type BulkTemplate,
     getRecipientAddresses,
     PreparedEmail,
     prepareBulkEmailRequest,
@@ -20,12 +20,11 @@ import {
 } from "./database/dispatch"
 import {
     createNewsletterBatchEntry,
-    createNewsletterEntry,
+    saveLocalSuppression,
     createNewsletterErrorEntry,
     getActiveSuppressedRecipients,
     getNewsletterSentRecipients,
     getNewsletterContent,
-    saveNewsletterNotification,
     shouldPersistNewsletterFormattedContents,
 } from "./database/db"
 
@@ -161,7 +160,8 @@ async function processBatch(siteId: string, newsletterBatchId: string) {
     const alreadyQueuedOrSent = await getNewsletterSentRecipients(newsletterBatchId)
     const rateLimit = getPositiveNumber(process.env.RATE_LIMIT, DEFAULT_RATE_LIMIT)
     const maxConcurrent = getPositiveNumber(process.env.MAX_CONCURRENT, DEFAULT_MAX_CONCURRENT)
-    const bulkEnabled = getBoolean(process.env.SES_BULK_SEND_ENABLED, true) && canPrepareBulkPayload(contents)
+    const template = getBoolean(process.env.SES_BULK_SEND_ENABLED, true) ? buildBulkTemplate(contents) : null
+    const bulkEnabled = template !== null
     const bulkSendSize = bulkEnabled ? getBulkSendSize(process.env.SES_BULK_SEND_SIZE) : 1
     const queue = new TaskQueue({ rateLimit, maxConcurrent })
     const suppressedRecipients = await getActiveSuppressedRecipients(
@@ -185,7 +185,7 @@ async function processBatch(siteId: string, newsletterBatchId: string) {
         const batchToSend = batch.slice()
         queuedCount += batchToSend.length
         const task = queue.enqueue(
-            () => sendPreparedBatch(contents, batchToSend, newsletterBatchId, siteId, emailBatchId, bulkEnabled),
+            () => sendPreparedBatch(contents, batchToSend, newsletterBatchId, siteId, emailBatchId, template),
             emailBatchId,
             batchToSend.length
         ).then(() => { settledTasks++ }, () => { settledTasks++; failedTasks++ })
@@ -262,24 +262,22 @@ async function recordSuppressedRecipient(
     siteId: string,
     emailBatchId: string
 ) {
-    const messageId = `proxy-suppressed-${randomUUID()}`
     const now = new Date()
     const { toEmail, recipientData, formattedContents } = getPreparedRecipientData(prepared)
+    const messageId = `proxy-suppressed-${deliveryKey(siteId, emailBatchId, newsletterBatchId, toEmail, true)}`
     const diagnosticCode = `Proxy local suppression: ${suppression.reason}`
 
-    await createNewsletterEntry(messageId, newsletterBatchId, toEmail, recipientData, formattedContents)
     const tags = {
         siteId: [siteId],
         batchId: [emailBatchId],
         "ghost-email": ["true"],
     }
 
-    await saveNewsletterNotification({
+    await saveLocalSuppression({
         notificationId: `proxy-suppressed-${messageId}`,
         type: "failed",
         messageId,
         timestamp: now,
-        tags,
         raw: JSON.stringify({
             eventType: "Bounce",
             mail: {
@@ -299,7 +297,7 @@ async function recordSuppressedRecipient(
                 }],
             },
         }),
-    })
+    }, { newsletterBatchId, toEmail, recipientData, formatedContents: formattedContents })
 
     log.warn({
         siteId,
@@ -333,7 +331,7 @@ async function sendPreparedBatch(
     newsletterBatchId: string,
     siteId: string,
     emailBatchId: string,
-    bulkEnabled: boolean
+    template: BulkTemplate | null
 ) {
     const preview = getBoolean(contents["o:testmode"], false)
     const keys = batch.map(item => deliveryKey(siteId, emailBatchId, newsletterBatchId, getPreparedToEmail(item), preview))
@@ -343,10 +341,10 @@ async function sendPreparedBatch(
         return id ? [{ prepared, id }] : []
     })
     if (claimed.length) {
-        const bulk = bulkEnabled && claimed.length > 1
+        const bulk = template !== null && claimed.length > 1
         let results: { Status?: string, MessageId?: string, Error?: string }[]
         try {
-            results = await submitToSes(contents, claimed, bulk)
+            results = await submitToSes(contents, claimed, bulk ? template : null)
         } catch (error) {
             if (bulk && isBulkSendPermissionError(error)) {
                 // No bulk entry was accepted. Reserve each fallback only when
@@ -354,7 +352,7 @@ async function sendPreparedBatch(
                 await releaseRejected(claimed.map(item => item.id))
                 log.warn({ newsletterBatchId }, "SES bulk permission denied, using individual sends")
                 for (const { prepared } of claimed) {
-                    await sendPreparedBatch(contents, [prepared], newsletterBatchId, siteId, emailBatchId, false)
+                    await sendPreparedBatch(contents, [prepared], newsletterBatchId, siteId, emailBatchId, null)
                 }
                 if (pending) throw new Error("Unconfirmed earlier sends in fallback batch")
                 return
@@ -383,8 +381,13 @@ async function sendPreparedBatch(
                 rejected.push({ ...item, reason: result.Status })
             }
         }
-        await confirmDispatches(accepted)
-        await recordRejections(rejected, newsletterBatchId)
+        // A failed acceptance write must not strand explicit rejections. Wait for
+        // both independent writes before allowing any SQS retry.
+        const writes = await Promise.allSettled([
+            confirmDispatches(accepted),
+            recordRejections(rejected, newsletterBatchId),
+        ])
+        for (const write of writes) if (write.status === "rejected") throw write.reason
         if (accepted.length !== claimed.length) {
             log.error({
                 newsletterBatchId, accepted: accepted.length, rejected: rejected.length,
@@ -396,19 +399,19 @@ async function sendPreparedBatch(
     if (pending) throw new Error("Waiting for confirmation of " + pending + " earlier sends")
 }
 
-async function submitToSes(contents: MailgunMessage, claimed: ClaimedRecipient[], bulk: boolean) {
+async function submitToSes(contents: MailgunMessage, claimed: ClaimedRecipient[], template: BulkTemplate | null) {
     const client = sesNewsletterClient()
     const tags = ({ prepared, id }: ClaimedRecipient) => [
         ...(prepared.request.EmailTags || []),
         { Name: DISPATCH_TAG, Value: id },
     ]
-    if (!bulk) {
+    if (!template) {
         const { MessageId } = await client.send(new SendEmailCommand({
             ...claimed[0].prepared.request, EmailTags: tags(claimed[0]),
         }))
         return [{ Status: "SUCCESS", MessageId }]
     }
-    const request = prepareBulkEmailRequest(contents, claimed.map(item => item.prepared))
+    const request = prepareBulkEmailRequest(contents, claimed.map(item => item.prepared), template)
     if (!request) throw new Error("Bulk SES request could not be prepared")
     const response = await client.send(new SendBulkEmailCommand({
         ...request,

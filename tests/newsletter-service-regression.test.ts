@@ -9,7 +9,7 @@ async function loadNewsletterService() {
     const createNewsletterBatchEntry = vi.fn()
     const createNewsletterEntry = vi.fn()
     const createNewsletterErrorEntry = vi.fn()
-    const saveNewsletterNotification = vi.fn()
+    const saveLocalSuppression = vi.fn()
     const getNewsletterContent = vi.fn()
     const getNewsletterSentRecipients = vi.fn().mockImplementation(async () => new Set())
     const getActiveSuppressedRecipients = vi.fn().mockResolvedValue(new Map())
@@ -44,7 +44,7 @@ async function loadNewsletterService() {
         createNewsletterBatchEntry,
         createNewsletterEntry,
         createNewsletterErrorEntry,
-        saveNewsletterNotification,
+        saveLocalSuppression,
         checkNewsletterAlreadySent: vi.fn(),
         getNewsletterSentRecipients,
         getActiveSuppressedRecipients,
@@ -65,7 +65,7 @@ async function loadNewsletterService() {
         createNewsletterBatchEntry,
         createNewsletterEntry,
         createNewsletterErrorEntry,
-        saveNewsletterNotification,
+        saveLocalSuppression,
         getNewsletterContent,
         getNewsletterSentRecipients,
         getActiveSuppressedRecipients,
@@ -154,22 +154,21 @@ describe("Newsletter service regressions", () => {
         vi.stubEnv("RATE_LIMIT", "1000000")
         vi.stubEnv("MAX_CONCURRENT", "2")
         vi.stubEnv("SES_BULK_SEND_ENABLED", "false")
-        const { service, getNewsletterContent, getActiveSuppressedRecipients, sesSend, createNewsletterEntry } = await loadNewsletterService()
+        const { service, getNewsletterContent, getActiveSuppressedRecipients, sesSend, saveLocalSuppression } = await loadNewsletterService()
         getNewsletterContent.mockResolvedValue({
             from: "test@example.com", to: ["reader@example.com", "blocked@example.com"],
             subject: "Test", html: "<p>Test</p>", "v:email-id": "test",
         })
         getActiveSuppressedRecipients.mockResolvedValue(new Map([["blocked@example.com", { reason: "complained" }]]))
-        createNewsletterEntry.mockImplementation(async (_id, _batch, email) => {
-            if (email === "blocked@example.com") throw new Error("test database outage")
-        })
+        saveLocalSuppression.mockRejectedValue(new Error("test database outage"))
         let release!: () => void
         sesSend.mockImplementation(() => new Promise(resolve => { release = () => resolve({ MessageId: "ses-reader" }) }))
         let finished = false
         const result = service.validateAndSend({
             Body: "test-batch", MessageAttributes: { siteId: { StringValue: "test", DataType: "String" }, from: { StringValue: "test@example.com", DataType: "String" } },
         }).finally(() => { finished = true })
-        await vi.waitFor(() => expect(createNewsletterEntry).toHaveBeenCalled())
+        await vi.waitFor(() => expect(sesSend).toHaveBeenCalledTimes(1))
+        expect(saveLocalSuppression).toHaveBeenCalledTimes(1)
         expect(finished).toBe(false)
         release()
         expect(await result).toBe("retry")
@@ -267,7 +266,7 @@ describe("Newsletter service regressions", () => {
         const {
             service,
             createNewsletterEntry,
-            saveNewsletterNotification,
+            saveLocalSuppression,
             getNewsletterContent,
             getActiveSuppressedRecipients,
             sesSend,
@@ -305,16 +304,13 @@ describe("Newsletter service regressions", () => {
 
         expect(result).toBe("delete")
         expect(sesSend).toHaveBeenCalledTimes(1)
-        expect(createNewsletterEntry).toHaveBeenCalledTimes(2)
-        expect(createNewsletterEntry.mock.calls.map(call => call[2]).sort()).toEqual([
-            "blocked@example.com",
-            "reader@example.com",
-        ])
-        expect(saveNewsletterNotification).toHaveBeenCalledTimes(1)
-        expect(saveNewsletterNotification.mock.calls[0][0]).toMatchObject({
-            type: "failed",
-        })
-        expect(saveNewsletterNotification.mock.calls[0][0].messageId).toMatch(/^proxy-suppressed-/)
+        expect(createNewsletterEntry).toHaveBeenCalledTimes(1)
+        expect(createNewsletterEntry.mock.calls[0][2]).toBe("reader@example.com")
+        expect(saveLocalSuppression).toHaveBeenCalledTimes(1)
+        expect(saveLocalSuppression).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "failed", messageId: expect.stringMatching(/^proxy-suppressed-/) }),
+            expect.objectContaining({ toEmail: "blocked@example.com", newsletterBatchId: "newsletter-batch-db-id" }),
+        )
     })
 
     it("uses SES bulk sends for compatible newsletter batches while preserving per-recipient message ids", async () => {
@@ -514,6 +510,21 @@ describe("Newsletter service regressions", () => {
         expect(createNewsletterEntry.mock.calls.map(call => call[2])).toEqual(campaign.to.slice(0, 2))
         expect(createNewsletterErrorEntry).toHaveBeenCalledTimes(1)
         expect(sesSend).toHaveBeenCalledTimes(2)
+    })
+
+    it("can retry a refusal even when saving a different acceptance failed", async () => {
+        vi.stubEnv("SES_BULK_SEND_ENABLED", "true")
+        vi.stubEnv("SES_BULK_SEND_SIZE", "10")
+        const { service, sesSend, getNewsletterContent, createNewsletterEntry } = await loadNewsletterService()
+        getNewsletterContent.mockResolvedValue({ ...campaign, to: campaign.to.slice(0, 2) })
+        createNewsletterEntry.mockRejectedValueOnce(new Error("lost DB"))
+        sesSend.mockResolvedValueOnce({ BulkEmailEntryResults: [
+            { Status: "SUCCESS", MessageId: "first" }, { Status: "ACCOUNT_THROTTLED" },
+        ] }).mockResolvedValueOnce({ MessageId: "second" })
+        expect(await service.validateAndSend(work)).toBe("retry")
+        expect(await service.validateAndSend(work)).toBe("retry")
+        expect(sesSend).toHaveBeenCalledTimes(2)
+        expect(createNewsletterEntry.mock.calls.map(row => row[2])).toEqual(campaign.to.slice(0, 2))
     })
 
     it("holds an ambiguous single send even across a duplicate Ghost submission", async () => {

@@ -52,6 +52,21 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
         }
     }
 
+    it("commits a local omission and event together, once per id", async () => {
+        const { saveLocalSuppression } = await import("@/service/database/db")
+        const skip = {
+            notificationId: randomUUID(), messageId: "proxy-suppressed-" + randomUUID(),
+            type: "failed", raw: "{}", timestamp: new Date(),
+        }
+        const data = { newsletterBatchId: batchId, toEmail: email, recipientData: "{}", formatedContents: "" }
+        await saveLocalSuppression(skip, data)
+        await saveLocalSuppression(skip, data)
+        expect(await prisma.newsletterNotifications.count({ where: { messageId: skip.messageId } })).toBe(1)
+        const other = "proxy-suppressed-" + randomUUID()
+        await expect(saveLocalSuppression({ ...skip, messageId: other }, data)).rejects.toThrow()
+        expect(await prisma.newsletterMessages.count({ where: { messageId: other } })).toBe(0)
+    })
+
     it("counts one bounce once despite two SQS deliveries", async () => {
         await handle(notification("transient-1"))
         await handle(notification("transient-1"))
