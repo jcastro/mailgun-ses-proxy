@@ -25,6 +25,8 @@ interface StatsData {
     overview: {
         totalBatches: number
         totalMessages: number
+        totalSuppressed: number
+        totalDelayed: number
         totalErrors: number
         totalAccepted: number
         totalDelivered: number
@@ -104,28 +106,28 @@ export default function DashboardPage() {
         {
             label: "Messages Accepted",
             value: stats.overview.totalMessages.toLocaleString(),
-            detail: `${stats.overview.totalAccepted.toLocaleString()} SES accepted events`,
+            detail: `${stats.overview.totalSuppressed.toLocaleString()} skipped locally`,
             icon: Send,
             color: "text-primary",
         },
         {
             label: "Delivery Rate",
             value: `${stats.overview.deliveryRate}%`,
-            detail: `${stats.overview.totalDelivered.toLocaleString()} delivered`,
+            detail: `${stats.overview.totalDelivered.toLocaleString()} delivered, ${stats.overview.totalDelayed.toLocaleString()} delayed`,
             icon: CheckCircle2,
             color: "text-emerald-500",
         },
         {
             label: "Open Rate",
             value: `${stats.overview.openRate}%`,
-            detail: `${stats.overview.totalOpened.toLocaleString()} opens`,
+            detail: `${stats.overview.totalOpened.toLocaleString()} unique opens`,
             icon: Eye,
             color: "text-sky-500",
         },
         {
             label: "Click Rate",
             value: `${stats.overview.clickRate}%`,
-            detail: `${stats.overview.totalClicked.toLocaleString()} clicks`,
+            detail: `${stats.overview.totalClicked.toLocaleString()} unique clicks`,
             icon: MousePointerClick,
             color: "text-violet-500",
         },

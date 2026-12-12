@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/database"
+import { newsletterMetrics, sentOnly } from "@/service/dashboard-metrics"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
 import logger from "@/lib/core/logger"
 import { getMailgunMessageMetadata } from "@/lib/core/mailgun-metadata"
@@ -25,24 +26,19 @@ export async function GET() {
 
         const [
             totalBatches,
-            totalMessages,
             totalErrors,
-            eventCounts,
+            metrics,
             messagesToday,
             messagesThisWeek,
             messagesThisMonth,
             recentBatches,
         ] = await Promise.all([
             prisma.newsletterBatch.count(),
-            prisma.newsletterMessages.count(),
             prisma.newsletterErrors.count(),
-            prisma.newsletterNotifications.groupBy({
-                by: ["type"],
-                _count: { _all: true },
-            }),
-            prisma.newsletterMessages.count({ where: { created: { gte: startOfToday } } }),
-            prisma.newsletterMessages.count({ where: { created: { gte: startOfWeek } } }),
-            prisma.newsletterMessages.count({ where: { created: { gte: startOfMonth } } }),
+            newsletterMetrics(),
+            prisma.newsletterMessages.count({ where: { ...sentOnly, created: { gte: startOfToday } } }),
+            prisma.newsletterMessages.count({ where: { ...sentOnly, created: { gte: startOfWeek } } }),
+            prisma.newsletterMessages.count({ where: { ...sentOnly, created: { gte: startOfMonth } } }),
             prisma.newsletterBatch.findMany({
                 orderBy: { created: "desc" },
                 take: 10,
@@ -63,36 +59,12 @@ export async function GET() {
             }),
         ])
 
-        const eventsByType = Object.fromEntries(
-            eventCounts.map((row) => [row.type, row._count._all])
-        ) as Record<string, number>
-        const totalAccepted = eventsByType.accepted || 0
-        const totalDelivered = eventsByType.delivered || 0
-        const totalOpened = eventsByType.opened || 0
-        const totalClicked = eventsByType.clicked || 0
-        const totalBounced = eventsByType.failed || 0
-        const totalUnsubscribed = eventsByType.unsubscribed || 0
-        const totalComplaints = eventsByType.complained || 0
-
         return Response.json({
             overview: {
+                ...metrics,
                 totalBatches,
-                totalMessages,
                 totalErrors,
-                totalAccepted,
-                totalDelivered,
-                totalOpened,
-                totalClicked,
-                totalBounced,
-                totalUnsubscribed,
-                totalComplaints,
-                deliveryRate: percentage(totalDelivered, totalMessages),
-                openRate: percentage(totalOpened, totalDelivered || totalMessages),
-                clickRate: percentage(totalClicked, totalDelivered || totalMessages),
-                bounceRate: percentage(totalBounced, totalMessages),
-                complaintRate: percentage(totalComplaints, totalMessages),
-                unsubscribeRate: percentage(totalUnsubscribed, totalDelivered || totalMessages),
-                sendErrorRate: percentage(totalErrors, totalMessages + totalErrors),
+                sendErrorRate: percentage(totalErrors, metrics.totalMessages + totalErrors),
             },
             activity: {
                 today: messagesToday,

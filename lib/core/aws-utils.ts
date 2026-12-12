@@ -380,7 +380,7 @@ function unwrapSnsEvent(inputEvent: string): SESEventPayload {
     return parsed as SESEventPayload
 }
 
-function tryUnwrapSnsEvent(inputEvent: string): SESEventPayload | null {
+export function tryUnwrapSnsEvent(inputEvent: string): SESEventPayload | null {
     try {
         return unwrapSnsEvent(inputEvent)
     } catch {
@@ -561,15 +561,28 @@ export function parseNotificationEvent(messageId: string, inputEvent: string): N
 }
 
 type MailgunEventPayload = Prisma.NewsletterNotificationsGetPayload<{
-    include: { newsletter: { include: { newsletterBatch: true } } }
+    select: {
+        id: true, type: true, messageId: true, timestamp: true, created: true, rawEvent: true,
+        newsletter: { select: {
+            toEmail: true,
+            newsletterBatch: { select: { id: true, batchId: true, contents: true, fromEmail: true } }
+        } }
+    }
 }>
 
 export function formatAsMailgunEvent(event: MailgunEventPayload[], url: string) {
+    // A Ghost campaign can span multiple batches. Never share parsed contents across requests.
+    const parsed = new Map<string, StoredMailgunMessage>()
     const format = (event: MailgunEventPayload) => {
         const eventTimestamp = (event.timestamp || event.created).getTime()
         const originalSESEvent = tryUnwrapSnsEvent(event.rawEvent)
         const eventType = originalSESEvent?.eventType
-        const storedMessage = parseStoredMailgunMessage(event.newsletter.newsletterBatch.contents)
+        const batch = event.newsletter.newsletterBatch
+        let storedMessage = parsed.get(batch.id)
+        if (!storedMessage) {
+            storedMessage = parseStoredMailgunMessage(batch.contents)
+            if (batch.id) parsed.set(batch.id, storedMessage)
+        }
         const emailId = event.newsletter.newsletterBatch.batchId
         const recipient = event.newsletter.toEmail
         const from = typeof storedMessage.from === "string"

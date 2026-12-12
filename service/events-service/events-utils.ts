@@ -1,5 +1,5 @@
 import { EventsProps, QueryParams } from "@/types/default"
-import { prisma } from "../database/db"
+import { eventRows } from "./event-data"
 import { formatAsMailgunEvent } from "../../lib/core/aws-utils"
 
 const DEFAULT_GHOST_TAGS = new Set(["bulk-email", "ghost-email"])
@@ -64,15 +64,10 @@ export async function getEmailEvents(params: EventsProps) {
         lt: new Date(params.end * 1000) 
     };
 
-    const result = await prisma.newsletterNotifications.findMany({
+    const events = await eventRows({
         skip,
         take,
-        orderBy: { timestamp: params.order },
-        include: { 
-            newsletter: { 
-                include: { newsletterBatch: true } 
-            } 
-        },
+        orderBy: [{ timestamp: params.order }, { id: params.order }],
         where: {
             type: { in: types },
             newsletter: { 
@@ -87,10 +82,10 @@ export async function getEmailEvents(params: EventsProps) {
             },
             timestamp: timeRange,
         },
-    });
+    }, params.siteId)
 
-    const nextUrl = getNextPageUrl(params.url, skip + take);
-    return formatAsMailgunEvent(result, nextUrl);
+    const nextUrl = getNextPageUrl(params.url, skip + take)
+    return formatAsMailgunEvent(events, nextUrl)
 }
 
 /**
