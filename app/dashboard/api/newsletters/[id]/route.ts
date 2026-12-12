@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/database"
+import { newsletterMetrics } from "@/service/dashboard-metrics"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
 import logger from "@/lib/core/logger"
 import { getMailgunMessageMetadata } from "@/lib/core/mailgun-metadata"
@@ -7,11 +8,6 @@ import { NextRequest } from "next/server"
 const log = logger.child({ path: "dashboard/api/newsletters/[id]" })
 
 type PathParam = { params: Promise<{ id: string }> }
-
-function percentage(value: number, total: number) {
-    if (total <= 0) return 0
-    return Number(((value / total) * 100).toFixed(1))
-}
 
 export async function GET(req: NextRequest, { params }: PathParam) {
     try {
@@ -41,11 +37,11 @@ export async function GET(req: NextRequest, { params }: PathParam) {
             return Response.json({ error: "Batch not found" }, { status: 404 })
         }
 
-        const [totalMessages, messages, totalErrors, errors, eventCounts] = await Promise.all([
-            prisma.newsletterMessages.count({ where: { newsletterBatchId: id } }),
+        const [metrics, messages, totalErrors, errors] = await Promise.all([
+            newsletterMetrics(id),
             prisma.newsletterMessages.findMany({
                 where: { newsletterBatchId: id },
-                orderBy: { created: "desc" },
+                orderBy: [{ created: "desc" }, { id: "desc" }],
                 skip: (page - 1) * limit,
                 take: limit,
                 select: {
@@ -54,7 +50,7 @@ export async function GET(req: NextRequest, { params }: PathParam) {
                     toEmail: true,
                     created: true,
                     notificationEvents: {
-                        orderBy: { timestamp: "desc" },
+                        orderBy: [{ timestamp: "desc" }, { id: "desc" }],
                         take: 1,
                         select: {
                             type: true,
@@ -79,24 +75,9 @@ export async function GET(req: NextRequest, { params }: PathParam) {
                     messageId: true,
                 },
             }),
-            prisma.newsletterNotifications.groupBy({
-                by: ["type"],
-                where: {
-                    newsletter: { newsletterBatchId: id },
-                },
-                _count: { _all: true },
-            }),
         ])
         const metadata = getMailgunMessageMetadata(batch.contents, batch.fromEmail)
-        const eventsByType = Object.fromEntries(
-            eventCounts.map((row) => [row.type, row._count._all])
-        ) as Record<string, number>
-        const totalDelivered = eventsByType.delivered || 0
-        const totalOpened = eventsByType.opened || 0
-        const totalClicked = eventsByType.clicked || 0
-        const totalFailed = eventsByType.failed || 0
-        const totalUnsubscribed = eventsByType.unsubscribed || 0
-        const totalComplained = eventsByType.complained || 0
+        const records = metrics.totalMessages + metrics.totalSuppressed
 
         return Response.json({
             batch: {
@@ -113,20 +94,9 @@ export async function GET(req: NextRequest, { params }: PathParam) {
                 deliveryTime: metadata.deliveryTime,
             },
             metrics: {
-                totalMessages,
+                ...metrics,
                 totalErrors,
-                totalDelivered,
-                totalOpened,
-                totalClicked,
-                totalFailed,
-                totalUnsubscribed,
-                totalComplained,
-                deliveryRate: percentage(totalDelivered, totalMessages),
-                openRate: percentage(totalOpened, totalDelivered || totalMessages),
-                clickRate: percentage(totalClicked, totalDelivered || totalMessages),
-                bounceRate: percentage(totalFailed, totalMessages),
-                unsubscribeRate: percentage(totalUnsubscribed, totalDelivered || totalMessages),
-                complaintRate: percentage(totalComplained, totalMessages),
+                totalComplained: metrics.totalComplaints,
             },
             messages: {
                 data: messages.map((m) => ({
@@ -141,8 +111,8 @@ export async function GET(req: NextRequest, { params }: PathParam) {
                 pagination: {
                     page,
                     limit,
-                    total: totalMessages,
-                    totalPages: Math.ceil(totalMessages / limit),
+                    total: records,
+                    totalPages: Math.ceil(records / limit),
                 },
             },
             errors: {
