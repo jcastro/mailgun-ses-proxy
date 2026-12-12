@@ -44,6 +44,9 @@ interface Metrics {
     totalOpened: number
     totalClicked: number
     totalFailed: number
+    totalSuppressed: number
+    totalBounced: number
+    totalDelayed: number
     totalUnsubscribed: number
     totalComplained: number
     deliveryRate: number
@@ -248,7 +251,7 @@ export default function NewsletterDetailPage({ params }: { params: Promise<{ id:
                         </div>
                         <div>
                             <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                                <UserMinus className="h-3 w-3" /> Subs
+                                <UserMinus className="h-3 w-3" /> Unsubs
                             </div>
                             <div className="text-sm font-bold text-amber-500">{metrics?.totalUnsubscribed ?? 0}</div>
                         </div>
@@ -265,6 +268,16 @@ export default function NewsletterDetailPage({ params }: { params: Promise<{ id:
                                 {metrics?.totalErrors ?? errors.length}
                             </div>
                         </div>
+                        {[
+                            ["Bounced", metrics?.totalBounced],
+                            ["Delayed", metrics?.totalDelayed],
+                            ["Skipped locally", metrics?.totalSuppressed],
+                        ].map(([label, count]) => (
+                            <div key={label}>
+                                <div className="text-xs text-muted-foreground">{label}</div>
+                                <div className="text-sm font-bold">{count ?? 0}</div>
+                            </div>
+                        ))}
                     </CardContent>
                 </Card>
             </div>

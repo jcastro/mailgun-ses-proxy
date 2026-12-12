@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/database"
+import { eventRows } from "@/service/events-service/event-data"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
 import logger from "@/lib/core/logger"
 import { formatAsMailgunEvent } from "@/lib/core/aws-utils"
@@ -34,45 +35,18 @@ export async function GET(req: NextRequest) {
             ]
         }
 
-        const [total, events] = await Promise.all([
+        const [total, events, eventTypes] = await Promise.all([
             prisma.newsletterNotifications.count({ where }),
-            prisma.newsletterNotifications.findMany({
+            eventRows({
                 where,
-                orderBy: { [sortBy]: sortOrder },
+                orderBy: [{ [sortBy]: sortOrder }, { id: sortOrder }],
                 skip: (page - 1) * limit,
                 take: limit,
-                select: {
-                    id: true,
-                    type: true,
-                    notificationId: true,
-                    messageId: true,
-                    rawEvent: true,
-                    timestamp: true,
-                    created: true,
-                    newsletter: {
-                        select: {
-                            toEmail: true,
-                            newsletterBatch: {
-                                select: {
-                                    batchId: true,
-                                    siteId: true,
-                                    fromEmail: true,
-                                    contents: true,
-                                },
-                            },
-                        },
-                    },
-                },
             }),
+            prisma.newsletterNotifications.groupBy({ by: ["type"] }),
         ])
 
-        // Get distinct event types for the filter dropdown
-        const eventTypes = await prisma.newsletterNotifications.findMany({
-            distinct: ["type"],
-            select: { type: true },
-        })
-
-        const normalizedEvents = formatAsMailgunEvent(events as any, req.url).items
+        const normalizedEvents = formatAsMailgunEvent(events, req.url).items
 
         return Response.json({
             data: events.map((e, index) => {
