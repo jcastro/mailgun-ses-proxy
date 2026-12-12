@@ -19,9 +19,23 @@ model NewsletterBatch {
   created             DateTime             @default(now())
   NewslettersMessages NewsletterMessages[]
   NewslettersErrors   NewsletterErrors[]
+  dispatches          NewsletterDispatch[]
 
   @@index([siteId])
   @@index([batchId])
+}
+
+// Written before SES I/O. Only a definite rejection can release a reservation.
+model NewsletterDispatch {
+  id                String          @id @db.Char(36)
+  deliveryKey       String          @unique @db.Char(64)
+  newsletterBatchId String
+  confirmed         Boolean         @default(false)
+  created           DateTime        @default(now())
+  newsletterBatch   NewsletterBatch @relation(fields: [newsletterBatchId], references: [id])
+
+  @@index([newsletterBatchId])
+  @@index([confirmed, created])
 }
 
 model NewsletterMessages {

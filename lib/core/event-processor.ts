@@ -7,6 +7,7 @@ const log = logger.child({ module: "event-processor" })
 interface EventProcessorConfig {
     name: string
     lookupMessage: (messageId: string) => Promise<any>
+    recoverMessage?: (event: NotificationEvent) => Promise<boolean>
     saveNotification: (event: NotificationEvent) => Promise<any>
     shouldProcessEvent?: (event: NotificationEvent) => boolean
     maxRetries?: number
@@ -67,7 +68,7 @@ export function createEventProcessor(config: EventProcessorConfig) {
         // Check if the parent message exists in our DB
         const dbMessage = await lookupMessage(result.messageId)
         
-        if (!dbMessage) {
+        if (!dbMessage && !await config.recoverMessage?.(result)) {
             // SES can deliver the event before our local send row is visible, or after
             // a restore/retention cleanup removed the local row. Fresh events get a
             // short retry window; clearly stale orphans are deleted without warning

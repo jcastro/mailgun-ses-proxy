@@ -24,10 +24,12 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
 
     afterAll(async () => {
         if (!prisma) return
-        await prisma.newsletterNotifications.deleteMany({ where: { messageId } })
+        if (!batchId) return
+        await prisma.newsletterNotifications.deleteMany({ where: { newsletter: { newsletterBatchId: batchId } } })
         await prisma.suppressedRecipient.deleteMany({ where: { siteId } })
-        await prisma.newsletterMessages.deleteMany({ where: { messageId } })
-        if (batchId) await prisma.newsletterBatch.delete({ where: { id: batchId } })
+        await prisma.newsletterMessages.deleteMany({ where: { newsletterBatchId: batchId } })
+        await prisma.newsletterDispatch.deleteMany({ where: { newsletterBatchId: batchId } })
+        await prisma.newsletterBatch.delete({ where: { id: batchId } })
         await prisma.$disconnect()
         vi.unstubAllEnvs()
     })
@@ -50,6 +52,21 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
         }
     }
 
+    it("commits a local omission and event together, once per id", async () => {
+        const { saveLocalSuppression } = await import("@/service/database/db")
+        const skip = {
+            notificationId: randomUUID(), messageId: "proxy-suppressed-" + randomUUID(),
+            type: "failed", raw: "{}", timestamp: new Date(),
+        }
+        const data = { newsletterBatchId: batchId, toEmail: email, recipientData: "{}", formatedContents: "" }
+        await saveLocalSuppression(skip, data)
+        await saveLocalSuppression(skip, data)
+        expect(await prisma.newsletterNotifications.count({ where: { messageId: skip.messageId } })).toBe(1)
+        const other = "proxy-suppressed-" + randomUUID()
+        await expect(saveLocalSuppression({ ...skip, messageId: other }, data)).rejects.toThrow()
+        expect(await prisma.newsletterMessages.count({ where: { messageId: other } })).toBe(0)
+    })
+
     it("counts one bounce once despite two SQS deliveries", async () => {
         await handle(notification("transient-1"))
         await handle(notification("transient-1"))
@@ -57,6 +74,51 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
         expect(row.failureCount).toBe(1)
         expect(row.active).toBe(false)
         expect(await prisma.newsletterNotifications.count({ where: { messageId } })).toBe(1)
+    })
+
+    it("reserves once under contention and repairs a lost send response from the matching event", async () => {
+        const { deliveryKey, reserveDispatches, confirmDispatches, releaseRejected } = await import("@/service/database/dispatch")
+        const key = deliveryKey(siteId, "ghost-1", batchId, email)
+        const attempts = await Promise.all([reserveDispatches(batchId, [key]), reserveDispatches(batchId, [key])])
+        const owned = attempts.flatMap(a => a.owned).filter(Boolean)
+        expect(owned).toHaveLength(1)
+        expect(attempts.map(a => a.pending).sort()).toEqual([0, 1])
+        const id = owned[0]!
+        const recoveredMessageId = randomUUID()
+        const event = (recipient: string) => ({
+            MessageId: randomUUID(), Attributes: { ApproximateReceiveCount: "1" },
+            Body: JSON.stringify({
+                eventType: "Send", mail: {
+                    messageId: recoveredMessageId, timestamp: new Date().toISOString(), destination: [recipient],
+                    tags: { siteId: [siteId], batchId: ["ghost-1"], proxyDispatch: [id] },
+                },
+            }),
+        })
+        expect(await handle(event("wrong@example.com"))).toBe("retry")
+        expect(await prisma.newsletterMessages.count({ where: { id } })).toBe(0)
+        await handle(event(email))
+        await confirmDispatches([{ id, newsletterBatchId: batchId, messageId: recoveredMessageId, toEmail: email, formatedContents: "" }])
+        await releaseRejected([id])
+        expect(await reserveDispatches(batchId, [key])).toEqual({ owned: [null], pending: 0 })
+        expect(await prisma.newsletterMessages.count({ where: { messageId: recoveredMessageId } })).toBe(1)
+        expect(await prisma.newsletterNotifications.count({ where: { messageId: recoveredMessageId, type: "accepted" } })).toBe(1)
+    })
+
+    it("rolls back a whole acceptance set and permits another attempt only on explicit rejection", async () => {
+        const { reserveDispatches, confirmDispatches, releaseRejected } = await import("@/service/database/dispatch")
+        const keys = [randomUUID(), randomUUID()]
+        const { owned } = await reserveDispatches(batchId, keys)
+        const ids = owned.map(id => id!)
+        const rows = ids.map(id => ({ id, newsletterBatchId: batchId, messageId: randomUUID(), toEmail: email, formatedContents: "" }))
+        rows[1].messageId = messageId // already exists
+        await expect(confirmDispatches(rows)).rejects.toThrow()
+        expect(await prisma.newsletterMessages.count({ where: { id: { in: ids } } })).toBe(0)
+        expect((await reserveDispatches(batchId, keys)).pending).toBe(2)
+        await releaseRejected([ids[1]])
+        const retried = await reserveDispatches(batchId, keys)
+        expect(retried.pending).toBe(1)
+        expect(retried.owned[0]).toBeNull()
+        expect(retried.owned[1]).toBeTruthy()
     })
 
     it("does not clear complaint suppression when a delayed transient bounce arrives", async () => {

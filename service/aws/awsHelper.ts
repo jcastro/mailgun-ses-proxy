@@ -20,7 +20,9 @@ export function sesNewsletterClient() {
     const regions = parseRegionList(process.env.SES_REGION)
     if (!regions.length) throw new Error("env variable SES_REGION not found")
     const region = regions[Math.floor(Math.random() * regions.length)];
-    _sesNewsletterClient = new SESv2Client({ region })
+    // SES send operations have no idempotency token. Never replay an ambiguous
+    // POST inside the SDK, bypassing our persistent recipient reservations.
+    _sesNewsletterClient = new SESv2Client({ region, maxAttempts: 1 })
     return _sesNewsletterClient
 }
 
