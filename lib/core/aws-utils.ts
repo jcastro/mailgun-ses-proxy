@@ -14,7 +14,7 @@ export type { StoredMailgunMessage }
 
 type RecipientVariables = Partial<MailgunRecipientVariables[string]>
 type HeaderTemplate = { name: string, value: unknown }
-type BulkTemplate = { subject: string, text?: string, html?: string, keys: string[] }
+export type BulkTemplate = { subject: string, text?: string, html?: string, keys: string[] }
 
 const DEFAULT_NEWSLETTER_EVENT_TAGS = [
     { Name: "ghost-email", Value: "true" },
@@ -154,7 +154,7 @@ function toSESTemplate(value: unknown) {
     return raw.replace(MAILGUN_RECIPIENT_TOKEN, (_, key) => `{{${key}}}`)
 }
 
-function buildBulkTemplate(input: any): BulkTemplate | null {
+export function buildBulkTemplate(input: any): BulkTemplate | null {
     const keys = collectRecipientTemplateKeys([input.subject, input.text, input.html])
     if (!keys) return null
 
@@ -262,11 +262,8 @@ export function canPrepareBulkPayload(input: any) {
     return buildBulkTemplate(input) !== null
 }
 
-export function prepareBulkEmailRequest(input: any, batch: PreparedEmail[]): SendBulkEmailRequest | null {
-    if (!batch.length) return null
-
-    const template = buildBulkTemplate(input)
-    if (!template) return null
+export function prepareBulkEmailRequest(input: any, batch: PreparedEmail[], template = buildBulkTemplate(input)): SendBulkEmailRequest | null {
+    if (!batch.length || !template) return null
 
     const firstRequest = batch[0].request
     const entries: BulkEmailEntry[] = batch.map(({ request, recipientVariables }) => {

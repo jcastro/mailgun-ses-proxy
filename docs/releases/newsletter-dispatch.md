@@ -1,5 +1,7 @@
 # Newsletter dispatch recovery
 
+- Reuse the compiled SES template across all send groups in a chunk. A local omission and its notification now commit together, with a deterministic ID for that batch. A mixed response still releases explicit refusals for retry even if storing a different acceptance fails.
+
 - A database reservation precedes every SES newsletter request. For Ghost's 24-hex email IDs it covers one normalized recipient across all chunks of one campaign and site. Test mode, previews without an ID, and other IDs use the internal batch scope. Existing rows still protect retries of their original batch.
 - Positive results are persisted in a batch transaction. An interrupted write is retried locally only. A matching SES notification can also confirm the reservation and restore a missing message, using the opaque `proxyDispatch` tag, site, campaign and recipient. Recovery stores the destination and SES ID, not the personalized payload.
 - Definite 4xx rejections (except 408) and individual rejection results release just the rejected reservations. Missing results, transport errors, and unknown outcomes do **not** release them. The newsletter SDK does not retry POSTs automatically. SQS redelivery retries unreserved recipients and defers unresolved claims to the configured dead-letter policy. This favors avoiding duplicate mail over automatic recovery of ambiguous sends; it is not an exactly-once guarantee.
