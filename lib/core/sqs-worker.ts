@@ -6,6 +6,7 @@ import {
 } from "@aws-sdk/client-sqs"
 import { sqsClient } from "@/service/aws/awsHelper"
 import logger from "./logger"
+import { trackWorker } from "./worker-health"
 
 const log = logger.child({ module: "sqs-worker" })
 
@@ -39,7 +40,7 @@ function shouldDeleteMessage(result: WorkerHandlerResult) {
     return result !== "retry"
 }
 
-async function deleteMessages(queueUrl: string, messages: Message[]) {
+async function deleteMessages(name: string, queueUrl: string, messages: Message[], timeoutMs: number) {
     const entries = messages
         .filter((message) => message.ReceiptHandle)
         .map((message, index) => ({
@@ -47,16 +48,18 @@ async function deleteMessages(queueUrl: string, messages: Message[]) {
             ReceiptHandle: message.ReceiptHandle!,
         }))
 
-    if (!entries.length) return
+    if (!entries.length) return true
 
     const response = await sqsClient().send(new DeleteMessageBatchCommand({
         QueueUrl: queueUrl,
         Entries: entries,
-    }))
+    }), { abortSignal: AbortSignal.timeout(timeoutMs) })
 
     if (response.Failed?.length) {
-        log.error({ queueUrl, failed: response.Failed }, "Some SQS messages could not be deleted")
+        log.error({ name, failed: response.Failed.length }, "Some SQS messages could not be deleted")
+        return false
     }
+    return true
 }
 
 /**
@@ -85,7 +88,8 @@ export async function startWorker(config: WorkerConfig) {
         return
     }
 
-    log.info({ name, queueUrl }, `Starting SQS worker: ${name}`)
+    const health = trackWorker(name, pollTimeoutSeconds, visibilityTimeout)
+    log.info({ name }, "Starting SQS worker")
 
     const client = sqsClient()
     const input = {
@@ -101,6 +105,7 @@ export async function startWorker(config: WorkerConfig) {
 
     while (pollCount < maxPolls) {
         pollCount++
+        health.polling()
         const controller = new AbortController()
         const timeout = setTimeout(() => controller.abort(), pollTimeoutSeconds * 1000)
         timeout.unref?.()
@@ -111,28 +116,35 @@ export async function startWorker(config: WorkerConfig) {
                 abortSignal: controller.signal,
             })
             
-            if (!Messages || Messages.length === 0) continue
+            clearTimeout(timeout)
+            if (!Messages?.length) {
+                health.complete(true)
+                continue
+            }
 
             const processedMessages: Message[] = []
-
+            let errors = 0
             for (const message of Messages) {
+                health.processing()
                 try {
                     const result = await handler(message)
                     if (shouldDeleteMessage(result)) processedMessages.push(message)
                 } catch (error) {
-                    // On error, we leave the message in the queue for retry 
-                    // (unless it's a permanent failure, which the handler should handle internally)
-                    log.error({ name, messageId: message.MessageId, error: String(error) }, "Error processing message")
+                    errors++
+                    log.error({ name, messageId: message.MessageId, err: error }, "Error processing message")
                 }
             }
 
-            await deleteMessages(queueUrl, processedMessages)
+            health.polling()
+            const deleted = await deleteMessages(name, queueUrl, processedMessages, Math.ceil(pollTimeoutSeconds * 1000))
+            health.complete(deleted && errors !== Messages.length)
         } catch (error) {
+            health.complete(false)
             const isAbortError = error instanceof Error && error.name === "AbortError"
             if (isAbortError) {
-                log.warn({ name, pollTimeoutSeconds }, "SQS poll timed out, retrying")
+                log.warn({ name, pollTimeoutSeconds }, "SQS request timed out, retrying")
             } else {
-                log.error({ name, error }, "Error polling SQS")
+                log.error({ name, err: error }, "SQS request failed")
             }
             // exponential backoff or simple delay on polling error
             await new Promise(resolve => setTimeout(resolve, 5000))
