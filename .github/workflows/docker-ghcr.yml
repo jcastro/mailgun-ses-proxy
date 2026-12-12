@@ -60,7 +60,7 @@ jobs:
           TEST_DATABASE_URL: mysql://root:test-only-password@127.0.0.1:3306/proxy_test
         run: |
           npm run db:migrate
-          npx vitest --run tests/integration/
+          runPrismaTests=true npx vitest --run tests/integration/ tests/prisma-orm.test.ts
 
       - name: Build app
         run: DATABASE_URL='mysql://user:pass@127.0.0.1:3306/mailgun_ses_proxy' npm run build
@@ -85,6 +85,8 @@ jobs:
           curl --fail --silent -c /tmp/proxy-ci-cookies -H 'Content-Type: application/json' \
             -d '{"email":"operator@example.com","password":"test-only-unique-password"}' \
             http://127.0.0.1:4300/dashboard/api/login
+          curl --fail --silent -b /tmp/proxy-ci-cookies http://127.0.0.1:4300/dashboard/api/stats \
+            | jq -e '.overview | [.totalMessages, .totalSuppressed, .totalBounced, .totalDelayed] | all(type == "number")'
           curl --fail --silent -b /tmp/proxy-ci-cookies http://127.0.0.1:4300/dashboard/api/settings
 
   docker:
