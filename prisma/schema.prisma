@@ -50,6 +50,7 @@ model NewsletterMessages {
   newsletterBatch    NewsletterBatch           @relation(fields: [newsletterBatchId], references: [id])
 
   @@index([newsletterBatchId])
+  @@index([created, messageId])
 }
 
 model NewsletterErrors {
@@ -77,6 +78,7 @@ model NewsletterNotifications {
   newsletter     NewsletterMessages @relation(fields: [messageId], references: [messageId])
 
   @@index([type, timestamp])
+  @@index([type, messageId])
   @@index([timestamp])
 }
 

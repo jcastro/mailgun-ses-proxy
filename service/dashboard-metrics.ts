@@ -22,26 +22,30 @@ export function recordFailure(outcomes: Map<string, Outcome>, messageId: string,
 
 async function unresolvedFailures(newsletterBatchId?: string) {
     const outcomes = new Map<string, Outcome>()
-    let cursor: string | undefined
+    let cursor: { id: string, messageId: string } | undefined
     // Keep raw SES / SNS payloads out of the main aggregation and bound each read.
     const take = 500
     while (true) {
         const rows: {id: string, messageId: string, rawEvent: string}[] = await prisma.newsletterNotifications.findMany({
             where: {
                 type: "failed",
-                ...(cursor ? { id: { gt: cursor } } : {}),
+                ...(cursor ? { OR: [
+                    { messageId: { gt: cursor.messageId } },
+                    { messageId: cursor.messageId, id: { gt: cursor.id } },
+                ] } : {}),
                 newsletter: {
                     newsletterBatchId, ...sentOnly,
                     notificationEvents: { none: { type: "delivered" } },
                 },
             },
             select: { id: true, messageId: true, rawEvent: true },
-            orderBy: { id: "asc" },
+            orderBy: [{ messageId: "asc" }, { id: "asc" }],
             take,
         })
         for (const row of rows) recordFailure(outcomes, row.messageId, row.rawEvent)
         if (rows.length < take) break
-        cursor = rows[rows.length - 1].id
+        const last = rows[rows.length - 1]
+        cursor = { messageId: last.messageId, id: last.id }
     }
     let totalBounced = 0, totalDelayed = 0
     for (const outcome of outcomes.values()) {
