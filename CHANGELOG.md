@@ -2,6 +2,14 @@
 
 All notable changes are tracked through GitHub Releases.
 
+## 2.2.0 - 2026-12-12
+
+- **Upgrade:** Back up MySQL and deployment configuration, drain the queues and stop older senders before migrating. This release adds a dispatch table and two online InnoDB indexes. Check free disk and temporary space first. See the [upgrade and rollback guide](https://github.com/jcastro/mailgun-ses-proxy/blob/v2.2.0/docs/releases/2.2.0.md).
+- Reserve newsletter recipients before contacting SES and recover interrupted writes from matching events. Retry explicit refusals separately; hold uncertain attempts for confirmation instead of blindly resending. Save local omissions and their events together. Reuse compiled bulk templates. (#13)
+- Update locked dependencies including Next.js, Prisma and cross-spawn. Keep the existing audit gate enabled. (#14)
+- Load newsletter bodies once per batch per event page. Count unique message events, distinguish local skips and unresolved delays from bounces, and order simultaneous events consistently. (#15)
+- Return HTTP 503 on database failure or stalled configured workers. Limit private mail data in logs and test SQS outage recovery in Docker. (#16)
+
 ## 2.1.17 - 2026-11-03
 
 - Update Next.js from 16.3.4 to 16.4.4 and its locked Sharp dependency to 0.35.5, including matching native binaries. These versions resolve the reported critical Next.js advisories and the vulnerable image-rendering dependency.
