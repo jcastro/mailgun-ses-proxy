@@ -62,6 +62,9 @@
         "vitest": "^4.1.12"
     },
     "overrides": {
+        "@prisma/config": {
+            "effect": "3.22.6"
+        },
         "postcss": "$postcss",
         "@hono/node-server": "^2.0.0",
         "vitest": {
