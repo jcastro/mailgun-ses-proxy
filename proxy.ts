@@ -77,7 +77,7 @@ async function handleApiAuth(request: NextRequest) {
         return NextResponse.next();
     }
 
-    log.error({ path: request.nextUrl.pathname }, "API authentication failed: missing or invalid API key");
+    log.warn({ method: request.method }, "API authentication failed: missing or invalid API key");
     return Response.json({ error: 'authentication failed' }, { status: 401 });
 }
 
