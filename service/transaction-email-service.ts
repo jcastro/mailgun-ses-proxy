@@ -50,11 +50,11 @@ export async function sendSystemMail(email: EmailPayload) {
                 contents: email.html,
             }
         })
-        log.info({ resp, to: email.to }, "sending system mail, SES response")
+        log.debug({ messageId: resp.MessageId }, "SES accepted system mail")
         return { messageId: resp.MessageId, dbId: id }
     }
 
-    log.error({ resp, email }, "failed to send system mail")
+    log.error("SES returned no system mail message ID")
     throw new Error("Failed to send email");
 }
 

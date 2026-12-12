@@ -101,11 +101,11 @@ export function createEventProcessor(config: EventProcessorConfig) {
         // Idempotent save (upsert)
         await saveNotification(result)
         
-        log.info({ 
-            name, 
-            messageId: result.messageId, 
+        log.debug({
+            name,
+            messageId: result.messageId,
             type: result.type,
-            notificationId: result.notificationId 
+            notificationId: result.notificationId,
         }, "Processed event successfully")
     }
 }

@@ -68,8 +68,13 @@ jobs:
       - name: Build and smoke-test the actual Docker runtime
         run: |
           docker build -f dockerfile -t proxy-ci .
-          trap 'docker logs proxy-ci; docker rm -f proxy-ci' EXIT
+          node tests/fixtures/sqs-readiness.mjs &
+          sqs_pid=$!
+          trap 'kill "$sqs_pid"; docker logs proxy-ci; docker rm -f proxy-ci' EXIT
           docker run -d --name proxy-ci --network host \
+            -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test -e AWS_MAX_ATTEMPTS=1 \
+            -e AWS_ENDPOINT_URL_SQS=http://127.0.0.1:4321 -e SQS_REGION=eu-west-1 \
+            -e NEWSLETTER_QUEUE=http://127.0.0.1:4321/000000000000/newsletter \
             -e DATABASE_URL='mysql://root:test-only-password@127.0.0.1:3306/proxy_test' \
             -e PORT=4300 -e API_KEY=test-only-api-key \
             -e DASHBOARD_JWT_SECRET=test-only-session-secret-at-least-32-characters \
@@ -86,6 +91,16 @@ jobs:
             -d '{"email":"operator@example.com","password":"test-only-unique-password"}' \
             http://127.0.0.1:4300/dashboard/api/login
           curl --fail --silent -b /tmp/proxy-ci-cookies http://127.0.0.1:4300/dashboard/api/settings
+          curl --fail --retry 4 --retry-all-errors --silent http://127.0.0.1:4321/offline
+          for expected in 503 200; do
+            for attempt in $(seq 1 35); do
+              code=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:4300/healthcheck)
+              if [ "$code" = "$expected" ]; then break; fi
+              sleep 1
+            done
+            test "$code" = "$expected"
+            curl --fail --silent http://127.0.0.1:4321/online
+          done
 
   docker:
     name: Build And Publish Docker Image

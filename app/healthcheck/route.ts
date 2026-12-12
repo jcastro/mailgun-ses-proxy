@@ -1,12 +1,12 @@
-/**
- * Endpoint to check the health of the server
- * @route GET /healthcheck
- * @returns Response{ timestamp: Date, status: number }
- */
+import { databaseReady } from "@/lib/core/database-health"
+import { workersReady } from "@/lib/core/worker-health"
 
-export function GET() {
-    return Response.json({
-        timestamp: new Date(),
-        status: 200,
+export const dynamic = "force-dynamic"
+
+export async function GET() {
+    const status = workersReady() && await databaseReady() ? 200 : 503
+    return Response.json({ timestamp: new Date(), status }, {
+        status,
+        headers: { "Cache-Control": "no-store" },
     })
 }
