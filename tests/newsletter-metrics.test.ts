@@ -33,7 +33,10 @@ describe("newsletter metrics", () => {
         expect(one).toMatchObject({ totalBounced: 1, totalDelayed: 0, totalFailed: 1, openRate: 0 })
         expect(db.$queryRaw).toHaveBeenCalledTimes(2)
         expect(db.newsletterNotifications.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
-            where: expect.objectContaining({ id: { gt: "499" } }),
+            where: expect.objectContaining({ OR: [
+                { messageId: { gt: "a" } },
+                { messageId: "a", id: { gt: "499" } },
+            ] }),
         }))
     })
 
