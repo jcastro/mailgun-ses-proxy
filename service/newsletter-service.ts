@@ -176,22 +176,30 @@ async function processBatch(siteId: string, newsletterBatchId: string) {
     let pendingBulkBatch: PreparedEmail[] = []
     const pendingTasks = new Set<Promise<void>>()
     const maxPendingTasks = Math.max(2, Math.floor(maxConcurrent) * 2)
+    let resumeProducer: (() => void) | undefined
     let settledTasks = 0
     let failedTasks = 0
 
     const enqueuePreparedBatch = async (batch: PreparedEmail[]) => {
         if (!batch.length) return
 
-        const batchToSend = batch.slice()
-        queuedCount += batchToSend.length
+        queuedCount += batch.length
         const task = queue.enqueue(
-            () => sendPreparedBatch(contents, batchToSend, newsletterBatchId, siteId, emailBatchId, template),
+            () => sendPreparedBatch(contents, batch, newsletterBatchId, siteId, emailBatchId, template),
             emailBatchId,
-            batchToSend.length
+            batch.length
         ).then(() => { settledTasks++ }, () => { settledTasks++; failedTasks++ })
         pendingTasks.add(task)
-        void task.finally(() => pendingTasks.delete(task))
-        if (pendingTasks.size >= maxPendingTasks) await Promise.race(pendingTasks)
+        // A single producer needs only one wake-up. Repeated Promise.race calls
+        // would attach a new listener to the slowest SES request on every batch.
+        void task.then(() => {
+            pendingTasks.delete(task)
+            resumeProducer?.()
+            resumeProducer = undefined
+        })
+        if (pendingTasks.size >= maxPendingTasks) {
+            await new Promise<void>(resolve => { resumeProducer = resolve })
+        }
     }
 
     const startedAt = performance.now()

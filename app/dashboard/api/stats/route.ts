@@ -2,7 +2,8 @@ import { prisma } from "@/lib/database"
 import { newsletterMetrics, sentOnly } from "@/service/dashboard-metrics"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
 import logger from "@/lib/core/logger"
-import { getMailgunMessageMetadata } from "@/lib/core/mailgun-metadata"
+import { batchMetadata } from "@/service/database/batch-metadata"
+import { getEventMetadata } from "@/lib/core/mailgun-metadata"
 
 const log = logger.child({ path: "dashboard/api/stats" })
 
@@ -47,7 +48,6 @@ export async function GET() {
                     siteId: true,
                     batchId: true,
                     fromEmail: true,
-                    contents: true,
                     created: true,
                     _count: {
                         select: {
@@ -59,6 +59,7 @@ export async function GET() {
             }),
         ])
 
+        const summaries = await batchMetadata(recentBatches.map(b => b.id), getEventMetadata)
         return Response.json({
             overview: {
                 ...metrics,
@@ -72,7 +73,8 @@ export async function GET() {
                 thisMonth: messagesThisMonth,
             },
             recentBatches: recentBatches.map((b) => {
-                const metadata = getMailgunMessageMetadata(b.contents, b.fromEmail)
+                const metadata = summaries.get(b.id)?.metadata
+                if (!metadata) throw new Error("Missing recent batch")
 
                 return {
                     id: b.id,

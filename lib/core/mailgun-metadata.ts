@@ -67,19 +67,29 @@ export function getMailgunTags(input: StoredMailgunMessage | string | null | und
     return Array.from(new Set([...DEFAULT_MAILGUN_TAGS, ...values]))
 }
 
+// The Mailgun event endpoint has stricter test-mode semantics than the dashboard.
+// Neither it nor the overview needs to expand the entire recipient list.
+export function getEventMetadata(
+    input: StoredMailgunMessage | string | null | undefined,
+    fallbackFromEmail?: string | null
+) {
+    const message = asMessage(input)
+    return {
+        subject: typeof message.subject === "string" ? message.subject : undefined,
+        fromEmail: typeof message.from === "string" ? message.from : fallbackFromEmail || undefined,
+        tags: getMailgunTags(message),
+        testMode: message["o:testmode"] === true || message["o:testmode"] === "true",
+    }
+}
+
 export function getMailgunMessageMetadata(
     input: StoredMailgunMessage | string | null | undefined,
     fallbackFromEmail?: string | null
 ) {
     const message = asMessage(input)
-    const recipients = asAddressList(message.to)
-    const recipientVariables = parseRecipientVariables(message["recipient-variables"])
-
     return {
-        subject: typeof message.subject === "string" ? message.subject : undefined,
-        fromEmail: typeof message.from === "string" ? message.from : fallbackFromEmail || undefined,
-        recipientCount: recipients.length || Object.keys(recipientVariables).length,
-        tags: getMailgunTags(message),
+        ...getEventMetadata(message, fallbackFromEmail),
+        recipientCount: asAddressList(message.to).length || Object.keys(parseRecipientVariables(message["recipient-variables"])).length,
         testMode: parseMailgunBoolean(message["o:testmode"]) || false,
         trackingOpens: parseMailgunBoolean(message["o:tracking-opens"]),
         deliveryTime: typeof message["o:deliverytime"] === "string" ? message["o:deliverytime"] : undefined,

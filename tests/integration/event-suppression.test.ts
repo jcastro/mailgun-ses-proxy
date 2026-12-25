@@ -76,6 +76,27 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
         expect(await prisma.newsletterNotifications.count({ where: { messageId } })).toBe(1)
     })
 
+    it("commits just one suppression if the same bounce arrives concurrently", async () => {
+        await Promise.all(Array.from({ length: 4 }, () => handle(notification("concurrent"))))
+        const row = await prisma.suppressedRecipient.findUniqueOrThrow({ where: { siteId_email: { siteId, email } } })
+        expect(row.failureCount).toBe(1)
+        expect(row.active).toBe(false)
+        expect(await prisma.newsletterNotifications.count({ where: { messageId } })).toBe(1)
+    })
+
+    it("deduplicates opens by SNS identity but never hides a conflicting event", async () => {
+        const opened = (id: string) => ({
+            MessageId: randomUUID(),
+            Body: JSON.stringify({ Type: "Notification", MessageId: id, Message: JSON.stringify({
+                eventType: "Open", mail: { messageId, tags: { siteId: [siteId], batchId: ["ghost-1"] } },
+            }) }),
+        })
+        await Promise.all([handle(opened("a")), handle(opened("b")), handle(opened("a"))])
+        expect(await prisma.newsletterNotifications.count({ where: { messageId, type: "opened" } })).toBe(2)
+        await expect(handle(notification("a", "Complaint"))).rejects.toMatchObject({ code: "P2002" })
+        expect(await prisma.suppressedRecipient.count({ where: { siteId } })).toBe(0)
+    })
+
     it("reserves once under contention and repairs a lost send response from the matching event", async () => {
         const { deliveryKey, reserveDispatches, confirmDispatches, releaseRejected } = await import("@/service/database/dispatch")
         const key = deliveryKey(siteId, "ghost-1", batchId, email)

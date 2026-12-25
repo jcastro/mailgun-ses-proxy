@@ -1,6 +1,6 @@
 {
     "name": "mailgun-to-ses-proxy",
-    "version": "2.2.0",
+    "version": "2.2.1",
     "private": true,
     "license": "AGPL-3.0-only",
     "repository": {
@@ -65,10 +65,13 @@
         "@prisma/config": {
             "effect": "3.22.6"
         },
+        "prisma": {
+            "mysql2": "3.25.0"
+        },
         "postcss": "$postcss",
         "@hono/node-server": "^2.0.0",
         "vitest": {
-            "vite": "^7.3.7"
+            "vite": "^7.3.8"
         }
     }
 }

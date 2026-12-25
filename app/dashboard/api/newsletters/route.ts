@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/database"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
 import logger from "@/lib/core/logger"
+import { batchMetadata } from "@/service/database/batch-metadata"
 import { getMailgunMessageMetadata } from "@/lib/core/mailgun-metadata"
 import { NextRequest } from "next/server"
 
@@ -36,7 +37,7 @@ export async function GET(req: NextRequest) {
             prisma.newsletterBatch.count({ where }),
             prisma.newsletterBatch.findMany({
                 where,
-                orderBy: { [sortBy]: sortOrder },
+                orderBy: [{ [sortBy]: sortOrder }, { id: sortOrder }],
                 skip: (page - 1) * limit,
                 take: limit,
                 select: {
@@ -44,7 +45,6 @@ export async function GET(req: NextRequest) {
                     siteId: true,
                     batchId: true,
                     fromEmail: true,
-                    contents: true,
                     created: true,
                     _count: {
                         select: {
@@ -56,9 +56,11 @@ export async function GET(req: NextRequest) {
             }),
         ])
 
+        const summaries = await batchMetadata(batches.map(b => b.id), getMailgunMessageMetadata)
         return Response.json({
             data: batches.map((b) => {
-                const metadata = getMailgunMessageMetadata(b.contents, b.fromEmail)
+                const metadata = summaries.get(b.id)?.metadata
+                if (!metadata) throw new Error("Missing newsletter batch")
 
                 return {
                     id: b.id,

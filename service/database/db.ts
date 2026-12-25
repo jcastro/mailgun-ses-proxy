@@ -78,6 +78,7 @@ export async function createNewsletterErrorEntry(
     formatedContents = ""
 ) {
     return prisma.newsletterErrors.create({
+        select: { id: true },
         data: {
             error: errorMessage,
             newsletterBatchId: batchId,
@@ -93,7 +94,7 @@ export function shouldPersistNewsletterFormattedContents() {
     return PERSIST_NEWSLETTER_FORMATTED_CONTENTS
 }
 
-export function saveNewsletterNotification(event: NotificationEvent) {
+export function saveNewsletterNotification(event: NotificationEvent, db: Prisma.TransactionClient = prisma) {
     const data = {
         messageId: event.messageId,
         rawEvent: event.raw,
@@ -101,11 +102,7 @@ export function saveNewsletterNotification(event: NotificationEvent) {
         notificationId: event.notificationId,
         timestamp: event.timestamp,
     }
-    return prisma.newsletterNotifications.upsert({
-        where: { notificationId: event.notificationId },
-        create: data,
-        update: data, // In case of re-delivery, we just overwrite with same data
-    })
+    return db.newsletterNotifications.create({ data, select: { id: true } })
 }
 
 export async function checkNewsletterAlreadySent(batchId: string, toEmail: string) {
@@ -247,6 +244,7 @@ export async function saveSystemEmailEvent(event: NotificationEvent) {
         timestamp: event.timestamp,
     }
     return prisma.systemMailNotifications.upsert({
+        select: { id: true },
         where: { notificationId: event.notificationId },
         create: data,
         update: data,

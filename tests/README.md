@@ -131,6 +131,24 @@ The test suite uses:
 4. **Realistic Data**: Test data mimics real-world scenarios
 5. **Assertions**: Clear, specific assertions for expected behavior
 
+## Synthetic proxy workloads
+
+Run in a fresh checkout with local dependencies and the Prisma client generated.
+Use the same runtime and hardware for both revisions, without real credentials.
+
+```sh
+bun --no-env-file scripts/benchmark-proxy.mjs
+PROXY_BENCH=1 VITEST_SHOW_LOGS=true npx vitest --run --silent=false --execArgv=--expose-gc tests/proxy-load.test.ts
+```
+
+The Bun script times 25,000 notification parses and preparation of 5,000
+individual or bulk recipients (two warmups, seven measured runs). It does not
+serialize to the wire, send, or measure provider throughput. The Vitest profile
+samples **retained JS heap** after forced GC on mocked reads: 1,000 events over
+100 batches with 256 KiB bodies, and 100,000 distinct failed messages.
+It is not a peak, resident-memory, database-latency or Docker measurement.
+The normal suite uses smaller fixtures and checks bounds, not timing thresholds.
+
 ## Refactoring Confidence
 
 These tests provide confidence for refactoring by:

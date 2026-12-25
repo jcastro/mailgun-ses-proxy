@@ -1,10 +1,10 @@
 import { MailgunEvents, MailgunRecipientVariables } from "@/types/default"
 import { BulkEmailEntry, MessageHeader, SendBulkEmailRequest, SendEmailRequest } from "@aws-sdk/client-sesv2"
-import { Prisma } from "../generated"
-import { replaceAll } from "./common"
+import type { NewsletterNotifications, NewsletterBatch } from "../generated"
 import {
     DEFAULT_MAILGUN_TAGS,
     getMailgunTags,
+    getEventMetadata,
     parseStoredMailgunMessage,
     type StoredMailgunMessage,
 } from "./mailgun-metadata"
@@ -44,15 +44,13 @@ const SES_TEMPLATE_MARKERS = /{{|}}/
 
 function doSubstitution(inputText: string | undefined, substitutions: RecipientVariables = {}) {
     if (!inputText) return ""
-
-    for (const key of Object.keys(substitutions)) {
-        inputText = replaceAll(
-            inputText,
-            `%recipient.${key}%`,
-            String(substitutions[key as keyof MailgunRecipientVariables[0]] ?? "")
-        )
-    }
-    return inputText
+    // Replace only original tokens. Recipient values (including $& and other
+    // placeholder-looking text) are literal data, never replacement patterns.
+    if (!inputText.includes("%recipient.")) return inputText
+    return inputText.replace(MAILGUN_RECIPIENT_TOKEN, (token, key: string) =>
+        Object.hasOwn(substitutions, key)
+            ? String(substitutions[key as keyof RecipientVariables] ?? "")
+            : token)
 }
 
 function parseRecipientVariables(value: unknown): MailgunRecipientVariables {
@@ -82,6 +80,10 @@ function asAddressList(value: unknown): string[] | undefined {
 }
 
 function cleanMailgunHeaderValue(value: string) {
+    if (!/[,\x00-\x1F\x7F]/.test(value)) {
+        const part = value.trim()
+        return part === "<>" || part === "<%tag_unsubscribe_email%>" ? "" : part
+    }
     return value
         .replace(/[\r\n]+[ \t]*/g, " ")
         .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
@@ -103,15 +105,16 @@ function buildMailgunHeaders(
     unsubscribeTemplate?: unknown,
     unsubscribePost?: unknown
 ) {
-    const headers = new Map<string, string>()
+    const headers = new Map<string, MessageHeader>()
     const addHeader = (name: string, value: unknown) => {
         const cleanName = name.trim()
-        if (!cleanName || HEADER_KEYS_TO_SKIP.has(cleanName.toLowerCase())) return
+        const key = cleanName.toLowerCase()
+        if (!cleanName || HEADER_KEYS_TO_SKIP.has(key)) return
         if (!RFC_5322_HEADER_NAME.test(cleanName)) return
 
         const rendered = cleanMailgunHeaderValue(doSubstitution(String(value ?? ""), recipientVariables))
         if (!rendered) return
-        headers.set(cleanName, rendered)
+        headers.set(key, { Name: cleanName, Value: rendered })
     }
 
     for (const { name, value } of headerTemplates) {
@@ -119,17 +122,17 @@ function buildMailgunHeaders(
     }
 
     const unsubscribeUrl = recipientVariables.list_unsubscribe || recipientVariables.unsubscribe_url
-    if (unsubscribeTemplate) {
+    if (unsubscribeTemplate && !headers.has("list-unsubscribe")) {
         addHeader("List-Unsubscribe", unsubscribeTemplate)
-    } else if (unsubscribeUrl) {
+    } else if (!unsubscribeTemplate && unsubscribeUrl && !headers.has("list-unsubscribe")) {
         addHeader("List-Unsubscribe", `<${unsubscribeUrl}>`)
     }
 
-    if (unsubscribeUrl || unsubscribePost) {
+    if ((unsubscribeUrl || unsubscribePost) && !headers.has("list-unsubscribe-post")) {
         addHeader("List-Unsubscribe-Post", unsubscribePost || "List-Unsubscribe=One-Click")
     }
 
-    return Array.from(headers.entries()).map(([Name, Value]) => ({ Name, Value })) as MessageHeader[]
+    return Array.from(headers.values())
 }
 
 function collectRecipientTemplateKeys(values: unknown[]) {
@@ -368,25 +371,23 @@ type SESEventPayload = {
     subscription?: { timestamp?: string | Date, unsubscribeAll?: boolean, topicName?: string }
 }
 
-function unwrapSnsEvent(inputEvent: string): SESEventPayload {
-    let parsed = JSON.parse(inputEvent)
+type EventEnvelope = (SESEventPayload & { Type?: undefined })
+    | { Type: "Notification", Message: string, MessageId?: string }
 
-    if (parsed.Type === "Notification") {
-        parsed = JSON.parse(parsed.Message)
-    }
-
-    return parsed as SESEventPayload
+function unwrapSnsEvent(envelope: EventEnvelope): SESEventPayload {
+    return envelope.Type === "Notification" ? JSON.parse(envelope.Message) : envelope
 }
 
 export function tryUnwrapSnsEvent(inputEvent: string): SESEventPayload | null {
     try {
-        return unwrapSnsEvent(inputEvent)
+        return unwrapSnsEvent(JSON.parse(inputEvent))
     } catch {
         return null
     }
 }
 
 export function classifyNotificationSuppression(event: NotificationEvent): SuppressionDecision | null {
+    if (event.type !== "failed" && event.type !== "complained" && event.type !== "unsubscribed") return null
     const originalSESEvent = tryUnwrapSnsEvent(event.raw)
     if (!originalSESEvent) return null
 
@@ -505,9 +506,9 @@ function getRawSESTags(event: SESEventPayload | null) {
     })
 }
 
-function getEventTags(storedMessage: StoredMailgunMessage, event: SESEventPayload | null) {
+function getEventTags(tags: string[], event: SESEventPayload | null) {
     return Array.from(new Set([
-        ...getMailgunTags(storedMessage),
+        ...tags,
         ...getRawSESTags(event),
     ]))
 }
@@ -540,8 +541,8 @@ function truncateMailgunError(value: unknown, fallback: string) {
 }
 
 export function parseNotificationEvent(messageId: string, inputEvent: string): NotificationEvent {
-    const envelope = JSON.parse(inputEvent)
-    const event = unwrapSnsEvent(inputEvent)
+    const envelope: EventEnvelope = JSON.parse(inputEvent)
+    const event = unwrapSnsEvent(envelope)
     const mailgunType = awsToMailgunType[event.eventType] || "unknown"
 
     return {
@@ -559,35 +560,35 @@ export function parseNotificationEvent(messageId: string, inputEvent: string): N
     }
 }
 
-type MailgunEventPayload = Prisma.NewsletterNotificationsGetPayload<{
-    select: {
-        id: true, type: true, messageId: true, timestamp: true, created: true, rawEvent: true,
-        newsletter: { select: {
-            toEmail: true,
-            newsletterBatch: { select: { id: true, batchId: true, contents: true, fromEmail: true } }
-        } }
+type Metadata = ReturnType<typeof getEventMetadata>
+type MailgunEventPayload = Pick<NewsletterNotifications,
+    "id" | "type" | "messageId" | "timestamp" | "created" | "rawEvent"> & {
+    newsletter: {
+        toEmail: string
+        newsletterBatch: Pick<NewsletterBatch, "id" | "batchId" | "fromEmail"> &
+            ({ metadata: Metadata } | { contents: string })
     }
-}>
+}
 
 export function formatAsMailgunEvent(event: MailgunEventPayload[], url: string) {
     // A Ghost campaign can span multiple batches. Never share parsed contents across requests.
-    const parsed = new Map<string, StoredMailgunMessage>()
+    const parsed = new Map<string, Metadata>()
     const format = (event: MailgunEventPayload) => {
         const eventTimestamp = (event.timestamp || event.created).getTime()
         const originalSESEvent = tryUnwrapSnsEvent(event.rawEvent)
         const eventType = originalSESEvent?.eventType
         const batch = event.newsletter.newsletterBatch
-        let storedMessage = parsed.get(batch.id)
-        if (!storedMessage) {
-            storedMessage = parseStoredMailgunMessage(batch.contents)
-            if (batch.id) parsed.set(batch.id, storedMessage)
+        let metadata: Metadata
+        if ("metadata" in batch) {
+            metadata = batch.metadata
+        } else {
+            metadata = parsed.get(batch.id) ?? getEventMetadata(batch.contents, batch.fromEmail)
+            if (batch.id) parsed.set(batch.id, metadata)
         }
         const emailId = event.newsletter.newsletterBatch.batchId
         const recipient = event.newsletter.toEmail
-        const from = typeof storedMessage.from === "string"
-            ? storedMessage.from
-            : event.newsletter.newsletterBatch.fromEmail
-        const subject = typeof storedMessage.subject === "string" ? storedMessage.subject : undefined
+        const from = metadata.fromEmail ?? batch.fromEmail
+        const subject = metadata.subject
         const out = {
             event: event.type,
             id: `${event.id}-${event.messageId}`,
@@ -595,7 +596,7 @@ export function formatAsMailgunEvent(event: MailgunEventPayload[], url: string) 
             timestamp: Math.floor(eventTimestamp / 1000),
             recipient,
             "recipient-domain": getRecipientDomain(recipient),
-            tags: getEventTags(storedMessage, originalSESEvent),
+            tags: getEventTags(metadata.tags, originalSESEvent),
             campaigns: [],
             envelope: {
                 sender: from,
@@ -606,7 +607,7 @@ export function formatAsMailgunEvent(event: MailgunEventPayload[], url: string) 
                 "is-routed": false,
                 "is-authenticated": true,
                 "is-system-test": false,
-                "is-test-mode": storedMessage["o:testmode"] === true || storedMessage["o:testmode"] === "true",
+                "is-test-mode": metadata.testMode,
             },
             "user-variables": {
                 "email-id": emailId,

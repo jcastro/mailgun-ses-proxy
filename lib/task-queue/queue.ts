@@ -11,7 +11,7 @@ interface ItemWrapper {
 }
 
 interface StatsEntry {
-  item: ItemWrapper | null;
+  item: Pick<ItemWrapper, "id" | "weight"> | null;
   time: number;
 }
 
@@ -101,7 +101,7 @@ export class TaskQueue {
   }
 
   public getStats(): QueueStats {
-    const totalDuration = this.startTime ? performance.now() - this.startTime : 0;
+    const totalDuration = this.startTime !== null ? performance.now() - this.startTime : 0;
     return {
       min: this.min.item ? { ...this.min } : { item: null, time: 0 },
       max: this.max.item ? { ...this.max } : { item: null, time: 0 },
@@ -191,15 +191,16 @@ export class TaskQueue {
     }
   }
 
-  private updateMetrics(item: ItemWrapper, duration: number): void {
-    if (duration < this.min.time) this.min = { item, time: duration };
-    if (duration > this.max.time) this.max = { item, time: duration };
+  private updateMetrics({ id, weight }: ItemWrapper, duration: number): void {
+    // Never keep a completed job's closure (and its personalised mail) in stats.
+    if (duration < this.min.time) this.min = { item: { id, weight }, time: duration };
+    if (duration > this.max.time) this.max = { item: { id, weight }, time: duration };
     this.averageSum += duration;
     this.settledCount++;
   }
 
   private triggerFinish(): void {
-    if (!this.startTime) return;
+    if (this.startTime === null) return;
     const stats = this.getStats();
 
     // Clear start time to allow the queue to "restart" if new items are added later

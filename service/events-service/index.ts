@@ -1,30 +1,35 @@
 import { createEventProcessor } from "@/lib/core/event-processor"
+import { classifyNotificationSuppression, type NotificationEvent } from "@/lib/core/aws-utils"
 import { getNewsletterMessage, saveNewsletterNotification, prisma } from "../database/db"
 import { applyNewsletterSuppression } from "../suppression-service"
 import { recoverDispatch } from "../database/dispatch"
 
-function isGhostNewsletterEvent(event: Parameters<typeof saveNewsletterNotification>[0]) {
+function isGhostNewsletterEvent(event: NotificationEvent) {
     return Boolean(event.tags.siteId?.length && event.tags.batchId?.length)
 }
 
-async function saveNewsletterNotificationWithSuppression(event: Parameters<typeof saveNewsletterNotification>[0]) {
-    // Event insertion and suppression must commit together. A redelivery must not
-    // increment the transient bounce counter again or lose a failed suppression.
-    await prisma.$transaction(async (tx) => {
-        const existing = await tx.newsletterNotifications.findUnique({
-            where: { notificationId: event.notificationId },
-            select: { id: true },
+async function saveNewsletterNotificationWithSuppression(event: NotificationEvent) {
+    const decision = classifyNotificationSuppression(event)
+    try {
+        // Most events only need the unique insert, not a transaction and a pre-read.
+        if (!decision) {
+            await saveNewsletterNotification(event)
+            return
+        }
+        await prisma.$transaction(async tx => {
+            await saveNewsletterNotification(event, tx)
+            await applyNewsletterSuppression(event, decision, tx)
         })
-        if (existing) return
-        await tx.newsletterNotifications.create({ data: {
-            messageId: event.messageId,
-            rawEvent: event.raw,
-            type: event.type,
-            notificationId: event.notificationId,
-            timestamp: event.timestamp,
-        } })
-        await applyNewsletterSuppression(event, tx)
-    })
+    } catch (error) {
+        // The unique constraint serializes competing deliveries. Check outside the
+        // rolled-back transaction; unrelated constraint failures must still retry.
+        if ((error as { code?: string })?.code !== "P2002") throw error
+        const existing = await prisma.newsletterNotifications.findUnique({
+            where: { notificationId: event.notificationId },
+            select: { messageId: true, type: true },
+        })
+        if (!existing || existing.messageId !== event.messageId || existing.type !== event.type) throw error
+    }
 }
 
 /**
