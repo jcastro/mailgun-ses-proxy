@@ -10,13 +10,21 @@ describe.skipIf(!testUrl)("dashboard metrics and Ghost paging (real MySQL)", () 
         const { prisma } = await import("@/lib/database")
         const { newsletterMetrics } = await import("@/service/dashboard-metrics")
         const { getEmailEvents } = await import("@/service/events-service/events-utils")
+        const { batchMetadata } = await import("@/service/database/batch-metadata")
+        const { getMailgunMessageMetadata } = await import("@/lib/core/mailgun-metadata")
         const siteId = randomUUID()
         const id = randomUUID()
         const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), "proxy-suppressed-" + randomUUID()]
         try {
             await prisma.newsletterBatch.create({ data: {
-                id, batchId: "campaign", siteId, contents: '{"subject":"Newsletter"}', fromEmail: "sender@example.com",
+                id, batchId: "campaign", siteId, fromEmail: "sender@example.com",
+                contents: JSON.stringify({ subject: "Newsletter", "o:testmode": "yes", to: "a@example.org,b@example.org" }),
             } })
+            const summaries = await batchMetadata([id, id], getMailgunMessageMetadata, siteId)
+            expect(summaries.size).toBe(1)
+            expect(summaries.get(id)?.metadata).toMatchObject({ testMode: true, recipientCount: 2 })
+            expect(summaries.get(id)).not.toHaveProperty("contents")
+            expect((await batchMetadata([id], getMailgunMessageMetadata, randomUUID())).size).toBe(0)
             await prisma.newsletterMessages.createMany({ data: ids.map((messageId, index) => ({
                 messageId, newsletterBatchId: id, formatedContents: "", toEmail: index + "@example.com",
             })) })
@@ -43,6 +51,7 @@ describe.skipIf(!testUrl)("dashboard metrics and Ghost paging (real MySQL)", () 
             })
             const first = await page(0), second = await page(1)
             expect(first.items[0].message.headers.subject).toBe("Newsletter")
+            expect(first.items[0].flags?.["is-test-mode"]).toBe(false)
             expect(first.items[0].id).not.toBe(second.items[0].id)
         } finally {
             await prisma.newsletterNotifications.deleteMany({ where: { messageId: { in: ids } } })

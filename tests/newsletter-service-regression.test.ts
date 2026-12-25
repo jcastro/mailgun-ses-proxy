@@ -150,6 +150,38 @@ describe("Newsletter service regressions", () => {
         expect(createNewsletterEntry).toHaveBeenCalledTimes(5000)
     })
 
+    it("makes progress around one slow send and waits for it before acknowledging SQS", async () => {
+        vi.stubEnv("RATE_LIMIT", "1000000")
+        vi.stubEnv("MAX_CONCURRENT", "2")
+        vi.stubEnv("SES_BULK_SEND_ENABLED", "false")
+        const { service, getNewsletterContent, sesSend, createNewsletterEntry } = await loadNewsletterService()
+        const to = Array.from({ length: 250 }, (_, n) => n + "@example.org")
+        getNewsletterContent.mockResolvedValue({
+            to, from: "sender@example.org", subject: "Test", text: "Test", "v:email-id": "slow",
+        })
+        let release!: () => void
+        let sent = 0
+        sesSend.mockImplementationOnce(() => new Promise(resolve => {
+            release = () => resolve({ MessageId: "slow" })
+        })).mockImplementation(async () => ({ MessageId: "fast-" + sent++ }))
+        let done = false
+        const work = service.validateAndSend({
+            Body: "test-batch", MessageAttributes: {
+                siteId: { StringValue: "test", DataType: "String" },
+                from: { StringValue: "sender@example.org", DataType: "String" },
+            },
+        }).finally(() => { done = true })
+        try {
+            await vi.waitFor(() => expect(createNewsletterEntry).toHaveBeenCalledTimes(249))
+            expect(done).toBe(false)
+        } finally {
+            release()
+        }
+        expect(await work).toBe("delete")
+        expect(new Set(createNewsletterEntry.mock.calls.map(row => row[2]))).toEqual(new Set(to))
+        expect(sesSend).toHaveBeenCalledTimes(250)
+    })
+
     it("drains in-flight sends before returning a retry after producer failure", async () => {
         vi.stubEnv("RATE_LIMIT", "1000000")
         vi.stubEnv("MAX_CONCURRENT", "2")

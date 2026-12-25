@@ -175,6 +175,9 @@ describe("TaskQueue Class", () => {
 
     expect(stats.min.time).toBeGreaterThanOrEqual(9);
     expect(stats.max.time).toBeGreaterThanOrEqual(29);
+    for (const { item } of [stats.min, stats.max]) {
+      expect(item).toEqual({ id: expect.any(String), weight: 1 });
+    }
     expect(stats.avg).toBeGreaterThanOrEqual(15);
   });
 

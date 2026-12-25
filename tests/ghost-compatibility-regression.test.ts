@@ -1,6 +1,23 @@
 import { describe, expect, it, vi, beforeEach } from "vitest"
 
 describe("Ghost/Mailgun payload compatibility regressions", () => {
+    it("treats personal values as literal text and does not render nested tokens", async () => {
+        const { preparePayloadIterator } = await import("@/lib/core/aws-utils")
+        const name = "$& $$ %recipient.unsubscribe_url%"
+        const [mail] = preparePayloadIterator({
+            to: "a@example.org", subject: "%recipient.name% %recipient.missing%",
+            html: "%recipient.name%/%recipient.name%",
+            "h:list-unsubscribe": "<%recipient.unsubscribe_url%>",
+            "recipient-variables": {
+                "a@example.org": { name, unsubscribe_url: "https://example.org/a?price=$&" },
+            },
+        }, "test")
+        const simple = mail.request.Content?.Simple
+        expect(simple?.Subject?.Data).toBe(name + " %recipient.missing%")
+        expect(simple?.Body?.Html?.Data).toBe(name + "/" + name)
+        expect(simple?.Headers?.filter(h => h.Name?.toLowerCase() === "list-unsubscribe"))
+            .toEqual([{ Name: "list-unsubscribe", Value: "<https://example.org/a?price=$&>" }])
+    })
     beforeEach(() => {
         vi.resetModules()
         vi.stubEnv("NEWSLETTER_CONFIGURATION_SET_NAME", "newsletter-config-set")
@@ -218,6 +235,22 @@ describe("Ghost/Mailgun payload compatibility regressions", () => {
 })
 
 describe("Mailgun event API regressions", () => {
+    it("does not return internal database errors to Ghost", async () => {
+        const { NextRequest } = await import("next/server")
+        const events = await import("@/service/events-service/events-utils")
+        const { GET } = await import("@/app/v3/[siteId]/events/[[...slug]]/route")
+        const fetchEvents = vi.spyOn(events, "fetchAnalyticsEvents").mockRejectedValueOnce(new Error("private diagnostic"))
+        try {
+            const response = await GET(new NextRequest("https://example.org/v3/test/events"), {
+                params: Promise.resolve({ siteId: "test" }),
+            })
+            expect(response.status).toBe(503)
+            expect(await response.json()).toEqual({ message: "Events temporarily unavailable" })
+        } finally {
+            fetchEvents.mockRestore()
+        }
+    })
+
     it("does not fail the whole events response if an old raw SES event is malformed", async () => {
         const { formatAsMailgunEvent } = await import("@/lib/core/aws-utils")
 

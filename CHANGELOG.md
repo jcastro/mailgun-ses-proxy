@@ -2,6 +2,15 @@
 
 All notable changes are tracked through GitHub Releases.
 
+## 2.2.1 - 2026-12-25
+
+- Read newsletter metadata in bounded groups, stream unresolved failure counts across pages and share pending dashboard requests. Avoid retaining mail payloads and slow task listeners in the queue.
+- Parse fewer notification envelopes, render recipient values literally in a single pass and deduplicate unsubscribe headers irrespective of case.
+- Avoid unnecessary reads and transactions for ordinary events. Keep suppression updates atomic and distinguish duplicate deliveries from unrelated unique constraint errors.
+- Reuse one Prisma pool across the production server and dashboard. Preserve driver error codes and return a generic 503 instead of internal error details when the events API fails.
+- Update Vite to the patched 7.3 line and override Prisma 7.10.1's pinned mysql2 with 3.25.0. Add [reproducible synthetic workloads](https://github.com/jcastro/mailgun-ses-proxy/blob/v2.2.1/tests/README.md#synthetic-proxy-workloads).
+- **Upgrade from 2.2.0:** No new migrations or configuration changes. Check backups and drain both queues, then replace only the proxy. Verify readiness, authenticated events and dashboard statistics before the next campaign. Keep the prior image for rollback.
+
 ## 2.2.0 - 2026-12-12
 
 - **Upgrade:** Back up MySQL and deployment configuration, drain the queues and stop older senders before migrating. This release adds a dispatch table and two online InnoDB indexes. Check free disk and temporary space first. See the [upgrade and rollback guide](https://github.com/jcastro/mailgun-ses-proxy/blob/v2.2.0/docs/releases/2.2.0.md).

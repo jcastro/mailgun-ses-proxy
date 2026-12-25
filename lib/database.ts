@@ -2,13 +2,15 @@ import "dotenv/config";
 import { PrismaClient } from "./generated";
 import { PrismaMariaDb } from "@prisma/adapter-mariadb";
 
-const globalForPrisma = globalThis as unknown as {
-    prisma: PrismaClient | undefined
+// Next routes and the custom worker server are built separately but share a
+// process. Construct one pool per process, not one per bundle.
+const runtime = globalThis as typeof globalThis & { mailProxyPrisma?: PrismaClient }
+
+function createClient() {
+    const url = (process.env.DATABASE_URL || "").replace(/^mysql:/, "mariadb:")
+    return new PrismaClient({ adapter: new PrismaMariaDb(url) })
 }
 
-const url = (process.env.DATABASE_URL || "").replace(/^mysql:/, "mariadb:");
-const adapter = new PrismaMariaDb(url);
-
-export const prisma = globalForPrisma.prisma ?? new PrismaClient({ adapter });
-
-if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
+export const prisma = process.env.NODE_ENV === "test"
+    ? createClient()
+    : (runtime.mailProxyPrisma ??= createClient())

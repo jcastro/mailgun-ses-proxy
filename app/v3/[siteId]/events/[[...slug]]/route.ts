@@ -28,9 +28,8 @@ async function fetchAnalyticsEvent(req: NextRequest, { params }: pathParam) {
         return Response.json(events, { status: 200 })
     } catch (e) {
         log.error(e, 'error when fetching analytics events')
-        const errorMessage = e instanceof Error ? e.message : "An error occurred";
-        return Response.json({ message: errorMessage }, { status: 400 })
+        return Response.json({ message: "Events temporarily unavailable" }, { status: 503 })
     }
 }
 
-export const GET = fetchAnalyticsEvent 
+export const GET = fetchAnalyticsEvent

@@ -56,4 +56,25 @@ describe("newsletter metrics", () => {
         formatAsMailgunEvent(events, "https://proxy.example/")
         expect(read).toHaveBeenCalledTimes(4)
     })
+
+    it("shares an outstanding overview even beyond its normal cache lifetime", async () => {
+        vi.useFakeTimers()
+        try {
+            vi.advanceTimersByTime(16_000)
+            let finish!: () => void
+            db.$queryRaw.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]) }))
+            const first = newsletterMetrics()
+            vi.advanceTimersByTime(16_000)
+            expect(newsletterMetrics()).toBe(first)
+            finish()
+            await first
+            vi.advanceTimersByTime(14_000)
+            expect(newsletterMetrics()).toBe(first)
+            vi.advanceTimersByTime(2_000)
+            expect(newsletterMetrics()).not.toBe(first)
+            await newsletterMetrics()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
 })

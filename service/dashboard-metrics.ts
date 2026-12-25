@@ -21,7 +21,18 @@ export function recordFailure(outcomes: Map<string, Outcome>, messageId: string,
 }
 
 async function unresolvedFailures(newsletterBatchId?: string) {
+    // The (messageId, id) sort keeps all events for a message contiguous.
+    // Only the last message can continue on the next page.
     const outcomes = new Map<string, Outcome>()
+    let totalBounced = 0, totalDelayed = 0, totalFailed = 0
+    function finishMessage() {
+        for (const outcome of outcomes.values()) {
+            if (outcome === "delayed") totalDelayed++
+            else totalFailed++
+            if (outcome === "bounced") totalBounced++
+        }
+        outcomes.clear()
+    }
     let cursor: { id: string, messageId: string } | undefined
     // Keep raw SES / SNS payloads out of the main aggregation and bound each read.
     const take = 500
@@ -42,17 +53,16 @@ async function unresolvedFailures(newsletterBatchId?: string) {
             orderBy: [{ messageId: "asc" }, { id: "asc" }],
             take,
         })
-        for (const row of rows) recordFailure(outcomes, row.messageId, row.rawEvent)
+        for (const row of rows) {
+            if (outcomes.size && !outcomes.has(row.messageId)) finishMessage()
+            recordFailure(outcomes, row.messageId, row.rawEvent)
+        }
         if (rows.length < take) break
         const last = rows[rows.length - 1]
         cursor = { messageId: last.messageId, id: last.id }
     }
-    let totalBounced = 0, totalDelayed = 0
-    for (const outcome of outcomes.values()) {
-        if (outcome === "bounced") totalBounced++
-        if (outcome === "delayed") totalDelayed++
-    }
-    return { totalBounced, totalDelayed, totalFailed: outcomes.size - totalDelayed }
+    finishMessage()
+    return { totalBounced, totalDelayed, totalFailed }
 }
 
 async function readMetrics(newsletterBatchId?: string) {
@@ -61,11 +71,13 @@ async function readMetrics(newsletterBatchId?: string) {
     const [totalMessages, totalSuppressed, counts, failures] = await Promise.all([
         prisma.newsletterMessages.count({ where: { newsletterBatchId, ...sentOnly } }),
         prisma.newsletterMessages.count({ where: { newsletterBatchId, messageId: { startsWith: localPrefix } } }),
-        prisma.$queryRaw<EventCount[]>`
+        // Compose fragments in one bundle: the shared client's SQL tag can
+        // otherwise mistake a fragment from the Next bundle for a parameter.
+        prisma.$queryRaw<EventCount[]>(Prisma.sql`
             SELECT n.type, COUNT(DISTINCT n.messageId) AS count
             FROM NewsletterNotifications n ${filter}
             WHERE n.messageId NOT LIKE ${localPrefix + "%"} AND n.type <> 'failed'
-            GROUP BY n.type`,
+            GROUP BY n.type`),
         unresolvedFailures(newsletterBatchId),
     ])
     const unique = new Map(counts.map(row => [row.type, Number(row.count)]))
@@ -92,7 +104,10 @@ export function newsletterMetrics(newsletterBatchId?: string) {
     if (newsletterBatchId !== undefined) return readMetrics(newsletterBatchId)
     if (overview && overview.expires > Date.now()) return overview.value
     const value = readMetrics()
-    overview = { value, expires: Date.now() + 15_000 }
-    value.catch(() => { if (overview?.value === value) overview = undefined })
+    overview = { value, expires: Infinity }
+    value.then(
+        () => { if (overview?.value === value) overview.expires = Date.now() + 15_000 },
+        () => { if (overview?.value === value) overview = undefined },
+    )
     return value
 }
