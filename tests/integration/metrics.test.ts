@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { describe, expect, it, vi } from "vitest"
 
 const testUrl = process.env.TEST_DATABASE_URL
@@ -35,9 +36,9 @@ describe.skipIf(!testUrl)("dashboard metrics and Ghost paging (real MySQL)", () 
                 }),
             })
             await prisma.newsletterNotifications.createMany({ data: [
-                event(0, "delivered", "Delivery"), event(0, "failed", "DeliveryDelay"),
+                event(0, "delivered", "Delivery"), event(0, "delayed", "DeliveryDelay"),
                 event(0, "opened", "Open"), event(0, "opened", "Open"), event(0, "clicked", "Click"),
-                event(1, "failed", "DeliveryDelay"), event(1, "failed", "Bounce"),
+                event(1, "delayed", "DeliveryDelay"), event(1, "failed", "Bounce"),
                 event(2, "failed", "DeliveryDelay"), event(3, "failed", "Reject"), event(4, "failed", "Bounce"),
             ] })
             expect(await newsletterMetrics(id)).toMatchObject({
@@ -57,6 +58,49 @@ describe.skipIf(!testUrl)("dashboard metrics and Ghost paging (real MySQL)", () 
             await prisma.newsletterNotifications.deleteMany({ where: { messageId: { in: ids } } })
             await prisma.newsletterMessages.deleteMany({ where: { newsletterBatchId: id } })
             await prisma.newsletterBatch.deleteMany({ where: { id } })
+            await prisma.$disconnect()
+            vi.unstubAllEnvs()
+        }
+    })
+
+    it("migrates only failed SES delays, preserving malformed, synthetic and terminal events", async () => {
+        if (!testUrl || !new URL(testUrl).pathname.endsWith("_test")) throw new Error("Requires *_test database")
+        vi.stubEnv("DATABASE_URL", testUrl)
+        vi.resetModules()
+        const { prisma } = await import("@/lib/database")
+        const migration = readFileSync("prisma/migrations/20261228123000_newsletter_delivery_delay/migration.sql", "utf8")
+        const delay = JSON.stringify({ eventType: "DeliveryDelay" })
+        const sns = (Message: string) => JSON.stringify({ Type: "Notification", Message })
+        const fixtures = [
+            ["direct", "failed", delay],
+            ["wrapped", "failed", sns(delay)],
+            ["proxy-suppressed-id", "failed", delay],
+            ["broken", "failed", "not-json"],
+            ["broken-sns", "failed", sns("not-json")],
+            ["bounce", "failed", sns(JSON.stringify({ eventType: "Bounce", diagnostic: "DeliveryDelay" }))],
+            ["other", "delivered", delay],
+        ]
+        try {
+            await prisma.$transaction(async tx => {
+                // Shadow the real table on this connection only, never migrate other tests' rows.
+                await tx.$executeRaw`CREATE TEMPORARY TABLE NewsletterNotifications (
+                    messageId VARCHAR(191) PRIMARY KEY, type VARCHAR(191), rawEvent LONGTEXT
+                )`
+                try {
+                    for (const [id, type, raw] of fixtures) {
+                        await tx.$executeRaw`INSERT INTO NewsletterNotifications VALUES (${id}, ${type}, ${raw})`
+                    }
+                    expect(await tx.$executeRawUnsafe(migration)).toBe(2)
+                    expect(await tx.$executeRawUnsafe(migration)).toBe(0)
+                    const rows = await tx.$queryRaw`SELECT * FROM NewsletterNotifications`
+                    expect(rows).toEqual(expect.arrayContaining(fixtures.map(([messageId, type, rawEvent]) => ({
+                        messageId, type: ["direct", "wrapped"].includes(messageId) ? "delayed" : type, rawEvent,
+                    }))))
+                } finally {
+                    await tx.$executeRaw`DROP TEMPORARY TABLE NewsletterNotifications`
+                }
+            })
+        } finally {
             await prisma.$disconnect()
             vi.unstubAllEnvs()
         }

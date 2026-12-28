@@ -2,6 +2,11 @@
 
 All notable changes are tracked through GitHub Releases.
 
+## 2.2.2 - 2026-12-28
+
+- Keep SES `DeliveryDelay` notifications as informational `delayed` events in the dashboard, not failures in Ghost's event feed. Count each unresolved message once. A later delivery or bounce supersedes its delays.
+- **Upgrade:** Back up MySQL, drain queues and stop older workers before starting the new image. The data migration reclassifies only existing SES delays stored as `failed`. It preserves raw payloads, timestamps, IDs and suppressions. No configuration change, email replay or Ghost database update is needed. See [operations](https://github.com/jcastro/mailgun-ses-proxy/blob/v2.2.2/docs/operations.md#delivery-delays).
+
 ## 2.2.1 - 2026-12-25
 
 - Read newsletter metadata in bounded groups, stream unresolved failure counts across pages and share pending dashboard requests. Avoid retaining mail payloads and slow task listeners in the queue.

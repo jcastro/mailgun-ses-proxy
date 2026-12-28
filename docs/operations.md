@@ -78,6 +78,12 @@ Rules:
 
 Suppressed members are not deleted from Ghost. Future sends are skipped locally and Ghost receives a compatible `failed` event.
 
+### Delivery delays
+
+SES `DeliveryDelay` means delivery is still being attempted. Do not resend. Each notification remains visible in dashboard events as `delayed` with its cause and SMTP status. The dashboard counts unresolved messages, not retries. Delivery clears the delay; a bounce counts as a failure even if an older delay arrives later. Delays never increment suppression counters and are excluded before paginating Ghost's event feed. A transient **bounce** is still a Mailgun-compatible temporary failure.
+
+When upgrading to 2.2.2, back up MySQL and your Compose configuration, drain the queues and stop old workers. At startup Prisma updates the type of legacy `failed` rows only for explicitly identified SES delays (direct or SNS). Allow time for reading the failure history and updating indexes. The original notifications are retained. Check dashboard metrics and Ghost event polling before the next campaign. Rolling the image back alone leaves the reclassification intact: older dashboards may undercount delays, and older workers will label new delays as failures again. Avoid running mixed worker versions.
+
 ## CloudWatch Alarms
 
 Recommended alarms:

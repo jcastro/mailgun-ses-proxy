@@ -407,35 +407,40 @@ describe('Mailgun-compatible analytics formatting', () => {
     expect(result.items[0]['delivery-status']?.['enhanced-code']).toBe('4.4.7')
   })
 
-  it('should expose SES delivery delay events as temporary Mailgun failures', async () => {
+  it.each(['direct', 'sns'])('keeps %s delays informational, with diagnostics and no suppression', async (transport) => {
     vi.resetModules()
-    const { formatAsMailgunEvent } = await import('@/lib/core/aws-utils')
+    const { parseNotificationEvent, classifyNotificationSuppression, formatAsMailgunEvent } = await import('@/lib/core/aws-utils')
+    const payload = JSON.stringify({
+      eventType: 'DeliveryDelay',
+      mail: { messageId: 'ses-msg-delay', timestamp: '2025-06-15T10:30:00Z' },
+      deliveryDelay: {
+        timestamp: '2025-06-15T12:15:00Z',
+        delayType: 'TransientCommunicationFailure',
+        delayedRecipients: [{ status: '4.4.1' }],
+      },
+    })
+    const raw = transport === 'sns'
+      ? JSON.stringify({ Type: 'Notification', MessageId: 'delay-1', Message: payload })
+      : payload
+    const parsed = parseNotificationEvent('sqs-id', raw)
+    expect(parsed.type).toBe('delayed')
+    expect(parsed.timestamp).toEqual(new Date('2025-06-15T12:15:00Z'))
+    expect(classifyNotificationSuppression(parsed)).toBeNull()
 
     const result = formatAsMailgunEvent([{
       id: 'event-id',
-      type: 'failed',
-      messageId: 'ses-msg-delay',
-      timestamp: new Date('2025-06-15T12:15:00Z'),
+      ...parsed,
       created: new Date('2025-06-15T12:16:00Z'),
-      rawEvent: JSON.stringify({
-        Type: 'Notification',
-        Message: JSON.stringify({
-          eventType: 'DeliveryDelay',
-          mail: { messageId: 'ses-msg-delay', timestamp: '2025-06-15T10:30:00Z' },
-          deliveryDelay: {
-            delayType: 'TransientCommunicationFailure',
-            delayedRecipients: [{ status: '4.4.1' }],
-          },
-        }),
-      }),
+      rawEvent: parsed.raw,
       newsletter: {
         toEmail: 'slow@example.com',
         newsletterBatch: { batchId: 'ghost-email-id' },
       },
     } as any], 'https://proxy.example/v3/site/events')
 
-    expect(result.items[0].event).toBe('failed')
-    expect(result.items[0].severity).toBe('temporary')
+    expect(result.items[0].event).toBe('delayed')
+    expect(result.items[0]['log-level']).toBe('info')
+    expect(result.items[0].severity).toBeUndefined()
     expect(result.items[0].reason).toBe('TransientCommunicationFailure')
     expect(result.items[0]['delivery-status']?.['enhanced-code']).toBe('4.4.1')
   })

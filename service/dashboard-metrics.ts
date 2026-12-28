@@ -39,7 +39,7 @@ async function unresolvedFailures(newsletterBatchId?: string) {
     while (true) {
         const rows: {id: string, messageId: string, rawEvent: string}[] = await prisma.newsletterNotifications.findMany({
             where: {
-                type: "failed",
+                type: { in: ["failed", "delayed"] },
                 ...(cursor ? { OR: [
                     { messageId: { gt: cursor.messageId } },
                     { messageId: cursor.messageId, id: { gt: cursor.id } },
@@ -76,7 +76,7 @@ async function readMetrics(newsletterBatchId?: string) {
         prisma.$queryRaw<EventCount[]>(Prisma.sql`
             SELECT n.type, COUNT(DISTINCT n.messageId) AS count
             FROM NewsletterNotifications n ${filter}
-            WHERE n.messageId NOT LIKE ${localPrefix + "%"} AND n.type <> 'failed'
+            WHERE n.messageId NOT LIKE ${localPrefix + "%"} AND n.type NOT IN ('failed', 'delayed')
             GROUP BY n.type`),
         unresolvedFailures(newsletterBatchId),
     ])

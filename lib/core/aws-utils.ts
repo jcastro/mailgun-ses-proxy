@@ -313,7 +313,7 @@ const awsToMailgunType = {
     Click: "Clicked",
     Open: "Opened",
     RenderingFailure: "Failed",
-    DeliveryDelay: "Failed",
+    DeliveryDelay: "Delayed",
     Delivery: "Delivered",
     Send: "Accepted",
 }
@@ -650,7 +650,6 @@ export function formatAsMailgunEvent(event: MailgunEventPayload[], url: string) 
 
         if (originalSESEvent && eventType == "DeliveryDelay") {
             const delayRecipient = getDelayRecipient(originalSESEvent)
-            out["severity"] = "temporary"
             out["reason"] = originalSESEvent.deliveryDelay?.delayType || "delivery-delay"
             out["delivery-status"] = {
                 code: parseSmtpCode(delayRecipient?.status, 400),

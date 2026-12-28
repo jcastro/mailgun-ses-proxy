@@ -69,7 +69,8 @@ export async function getEmailEvents(params: EventsProps) {
         take,
         orderBy: [{ timestamp: params.order }, { id: params.order }],
         where: {
-            type: { in: types },
+            // Delays are internal diagnostics. Exclude them before paginating Ghost's feed.
+            type: { in: types, not: "delayed" },
             newsletter: { 
                 newsletterBatch: {
                     siteId: params.siteId,

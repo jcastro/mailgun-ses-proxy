@@ -39,7 +39,7 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
         await prisma.suppressedRecipient.deleteMany({ where: { siteId } })
     })
 
-    function notification(id: string, type: "Bounce" | "Complaint" = "Bounce") {
+    function notification(id: string, type: "Bounce" | "Complaint" | "DeliveryDelay" | "Delivery" = "Bounce") {
         return {
             MessageId: randomUUID(),
             Attributes: { ApproximateReceiveCount: "10" },
@@ -48,6 +48,7 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
                 mail: { messageId, timestamp: new Date().toISOString(), tags: { siteId: [siteId], batchId: ["ghost-1"] } },
                 bounce: type === "Bounce" ? { bounceType: "Transient", bouncedRecipients: [{ emailAddress: email }] } : undefined,
                 complaint: type === "Complaint" ? { complaintFeedbackType: "abuse" } : undefined,
+                deliveryDelay: type === "DeliveryDelay" ? { delayType: "MailboxFull" } : undefined,
             }) }),
         }
     }
@@ -140,6 +141,25 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
         expect(retried.pending).toBe(1)
         expect(retried.owned[0]).toBeNull()
         expect(retried.owned[1]).toBeTruthy()
+    })
+
+    it("keeps delays out of Ghost and suppressions, including after SNS redelivery", async () => {
+        const { getEmailEvents } = await import("@/service/events-service/events-utils")
+        const { newsletterMetrics } = await import("@/service/dashboard-metrics")
+        const events = (type: string) => getEmailEvents({
+            siteId, type, limit: 1, start: 0, begin: 0, end: Date.now() / 1000 + 60,
+            order: "asc", url: "https://proxy.example/events",
+        })
+        for (const id of ["delay-1", "delay-1", "delay-2", "delay-3"]) {
+            await handle(notification(id, "DeliveryDelay"))
+        }
+        expect(await prisma.newsletterNotifications.count({ where: { messageId, type: "delayed" } })).toBe(3)
+        expect(await prisma.suppressedRecipient.count({ where: { siteId } })).toBe(0)
+        expect(await newsletterMetrics(batchId)).toMatchObject({ totalDelayed: 1, totalFailed: 0, totalBounced: 0 })
+        expect((await events("failed")).items).toHaveLength(0)
+        await handle(notification("delivery-1", "Delivery"))
+        expect((await events("delayed OR delivered OR failed")).items.map(e => e.event)).toEqual(["delivered"])
+        expect(await newsletterMetrics(batchId)).toMatchObject({ totalDelayed: 0, totalDelivered: 1, totalFailed: 0 })
     })
 
     it("does not clear complaint suppression when a delayed transient bounce arrives", async () => {
