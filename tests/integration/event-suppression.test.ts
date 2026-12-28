@@ -35,7 +35,8 @@ describe.skipIf(!testUrl)("event and suppression transactions (real MySQL)", () 
     })
 
     beforeEach(async () => {
-        await prisma.newsletterNotifications.deleteMany({ where: { messageId } })
+        // Ghost polls the whole site, including synthetic IDs from the local omission test.
+        await prisma.newsletterNotifications.deleteMany({ where: { newsletter: { newsletterBatchId: batchId } } })
         await prisma.suppressedRecipient.deleteMany({ where: { siteId } })
     })
 
