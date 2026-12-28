@@ -31,6 +31,7 @@ Ghost natively integrates with Mailgun for bulk newsletter delivery and analytic
 - **Amazon SES Backend**: Routes all email sending through AWS SES for better deliverability and cost-effectiveness
 - **Queue-based Processing**: Uses AWS SQS for reliable email queue management
 - **Event Tracking**: Converts SES events to Mailgun-compatible `delivered`, `opened`, `failed`, `complained`, `unsubscribed`, and `clicked` events
+- **Delivery delays**: SES retries appear as `delayed` in the proxy, not failures in Ghost. [Upgrade and reporting notes](docs/operations.md#delivery-delays).
 - **Suppression Handling**: Suppresses complaints and permanent bounces locally, while still exposing Mailgun-compatible events to Ghost
 - **Database Logging**: Stores email batches, messages, and events in MySQL database
 - **Dashboard Analytics**: Shows delivery, open, click, bounce, complaint, unsubscribe, and send-error metrics from stored SES/Mailgun-compatible events
