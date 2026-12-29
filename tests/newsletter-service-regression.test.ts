@@ -8,7 +8,7 @@ async function loadNewsletterService() {
 
     const createNewsletterBatchEntry = vi.fn()
     const createNewsletterEntry = vi.fn()
-    const createNewsletterErrorEntry = vi.fn()
+    const createNewsletterErrors = vi.fn()
     const saveLocalSuppression = vi.fn()
     const getNewsletterContent = vi.fn()
     const getNewsletterSentRecipients = vi.fn().mockImplementation(async () => new Set())
@@ -43,7 +43,7 @@ async function loadNewsletterService() {
     vi.doMock("@/service/database/db", () => ({
         createNewsletterBatchEntry,
         createNewsletterEntry,
-        createNewsletterErrorEntry,
+        createNewsletterErrors,
         saveLocalSuppression,
         checkNewsletterAlreadySent: vi.fn(),
         getNewsletterSentRecipients,
@@ -64,7 +64,7 @@ async function loadNewsletterService() {
         confirmDispatches,
         createNewsletterBatchEntry,
         createNewsletterEntry,
-        createNewsletterErrorEntry,
+        createNewsletterErrors,
         saveLocalSuppression,
         getNewsletterContent,
         getNewsletterSentRecipients,
@@ -415,7 +415,7 @@ describe("Newsletter service regressions", () => {
         const {
             service,
             createNewsletterEntry,
-            createNewsletterErrorEntry,
+            createNewsletterErrors,
             getNewsletterContent,
             sesSend,
         } = await loadNewsletterService()
@@ -460,7 +460,7 @@ describe("Newsletter service regressions", () => {
             "ses-single-1",
             "ses-single-2",
         ])
-        expect(createNewsletterErrorEntry).not.toHaveBeenCalled()
+        expect(createNewsletterErrors).not.toHaveBeenCalled()
     })
 
     it("records send failures against the internal newsletter batch id", async () => {
@@ -470,7 +470,7 @@ describe("Newsletter service regressions", () => {
 
         const {
             service,
-            createNewsletterErrorEntry,
+            createNewsletterErrors,
             getNewsletterContent,
             sesSend,
         } = await loadNewsletterService()
@@ -497,9 +497,9 @@ describe("Newsletter service regressions", () => {
         } as any)
 
         expect(result).toBe("retry")
-        expect(createNewsletterErrorEntry).toHaveBeenCalledTimes(1)
-        expect(createNewsletterErrorEntry.mock.calls[0][2]).toBe("newsletter-batch-db-id")
-        expect(createNewsletterErrorEntry.mock.calls[0][3]).toBe("reader@example.com")
+        expect(createNewsletterErrors).toHaveBeenCalledTimes(1)
+        expect(createNewsletterErrors.mock.calls[0][0][0].newsletterBatchId).toBe("newsletter-batch-db-id")
+        expect(createNewsletterErrors.mock.calls[0][0][0].toEmail).toBe("reader@example.com")
     })
 
     const work = {
@@ -519,28 +519,28 @@ describe("Newsletter service regressions", () => {
     it("does not resend nine SES acceptances when the second local write fails", async () => {
         vi.stubEnv("SES_BULK_SEND_ENABLED", "true")
         vi.stubEnv("SES_BULK_SEND_SIZE", "10")
-        const { service, sesSend, getNewsletterContent, createNewsletterEntry, createNewsletterErrorEntry } = await loadNewsletterService()
+        const { service, sesSend, getNewsletterContent, createNewsletterEntry, createNewsletterErrors } = await loadNewsletterService()
         getNewsletterContent.mockResolvedValue(campaign)
         createNewsletterEntry.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("lost DB"))
         sesSend.mockResolvedValue({ BulkEmailEntryResults: campaign.to.map((_, n) => ({ Status: "SUCCESS", MessageId: "ses-" + n })) })
         expect(await service.validateAndSend(work)).toBe("retry")
         expect(await service.validateAndSend(work)).toBe("retry")
         expect(sesSend).toHaveBeenCalledTimes(1)
-        expect(createNewsletterErrorEntry).not.toHaveBeenCalled()
+        expect(createNewsletterErrors).not.toHaveBeenCalled()
     })
 
     it("retries explicit rejections only, keeping missing results on hold", async () => {
         vi.stubEnv("SES_BULK_SEND_ENABLED", "true")
         vi.stubEnv("SES_BULK_SEND_SIZE", "10")
-        const { service, sesSend, getNewsletterContent, createNewsletterEntry, createNewsletterErrorEntry } = await loadNewsletterService()
+        const { service, sesSend, getNewsletterContent, createNewsletterEntry, createNewsletterErrors } = await loadNewsletterService()
         getNewsletterContent.mockResolvedValue({ ...campaign, to: campaign.to.slice(0, 3) })
         sesSend.mockResolvedValueOnce({ BulkEmailEntryResults: [
-            { Status: "SUCCESS", MessageId: "ses-0" }, { Status: "ACCOUNT_THROTTLED" },
+            { Status: "SUCCESS", MessageId: "ses-0" }, { Status: "ACCOUNT_THROTTLED" }, {},
         ] }).mockResolvedValueOnce({ MessageId: "ses-1" })
         expect(await service.validateAndSend(work)).toBe("retry")
         expect(await service.validateAndSend(work)).toBe("retry")
         expect(createNewsletterEntry.mock.calls.map(call => call[2])).toEqual(campaign.to.slice(0, 2))
-        expect(createNewsletterErrorEntry).toHaveBeenCalledTimes(1)
+        expect(createNewsletterErrors).toHaveBeenCalledTimes(1)
         expect(sesSend).toHaveBeenCalledTimes(2)
     })
 
@@ -560,13 +560,13 @@ describe("Newsletter service regressions", () => {
     })
 
     it("holds an ambiguous single send even across a duplicate Ghost submission", async () => {
-        const { service, sesSend, getNewsletterContent, createNewsletterErrorEntry } = await loadNewsletterService()
+        const { service, sesSend, getNewsletterContent, createNewsletterErrors } = await loadNewsletterService()
         getNewsletterContent.mockResolvedValue({ ...campaign, to: campaign.to[0] })
         sesSend.mockRejectedValue(new Error("request timed out"))
         expect(await service.validateAndSend(work)).toBe("retry")
         expect(await service.validateAndSend({ ...work, Body: "new-chunk" })).toBe("retry")
         expect(sesSend).toHaveBeenCalledTimes(1)
-        expect(createNewsletterErrorEntry).not.toHaveBeenCalled()
+        expect(createNewsletterErrors).not.toHaveBeenCalled()
     })
 
     it("does not collapse previews into one permanent campaign", async () => {
