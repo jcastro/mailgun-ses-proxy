@@ -17,6 +17,7 @@ import { normalizeEmailAddress } from "../lib/core/email-address"
 import logger from "../lib/core/logger"
 import { bulkSize, classifyEntry, explicitRejection, SendPolicy, type Entry } from "./aws/send-policy"
 import { QUEUE_URL, sesNewsletterClient, sqsClient } from "./aws/awsHelper"
+import { SuppressionWatch } from "./active-suppressions"
 import {
     Acceptance, confirmDispatches, deliveryKey, DISPATCH_TAG, releaseRejected, reserveDispatches,
 } from "./database/dispatch"
@@ -145,15 +146,18 @@ export async function validateAndSend(message: Message, signal?: AbortSignal) {
     }
 
     const receiveCount = parseInt(message.Attributes?.ApproximateReceiveCount || "0")
+    const watch = new SuppressionWatch(siteId)
 
     try {
-        await processBatch(siteId, batchId, signal)
+        await processBatch(siteId, batchId, watch, signal)
         return "delete" as const
     } catch (e) {
         // Leave the message in SQS — it will be re-delivered after the visibility timeout.
         // On retry, already-sent recipients are skipped via the idempotency check.
         log.error({ err: e, batchId, receiveCount }, "batch processing failed, will retry")
         return "retry" as const
+    } finally {
+        watch.close()
     }
 }
 
@@ -163,7 +167,7 @@ export async function validateAndSend(message: Message, signal?: AbortSignal) {
  * Loads a newsletter batch from the DB and sends all emails via a rate-limited concurrent queue.
  * Throws if any recipients fail, so the SQS message is kept for retry.
  */
-async function processBatch(siteId: string, newsletterBatchId: string, signal?: AbortSignal) {
+async function processBatch(siteId: string, newsletterBatchId: string, watch: SuppressionWatch, signal?: AbortSignal) {
     const contents = await getNewsletterContent(newsletterBatchId, siteId)
     if (!contents) {
         throw new Error(`Newsletter batch not found: ${newsletterBatchId}`)
@@ -188,7 +192,6 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
 
     let queuedCount = 0
     let skippedCount = 0
-    let suppressedCount = 0
     let emailCount = 0
     let pendingBulkBatch: PreparedEmail[] = []
     const pendingTasks = new Set<Promise<void>>()
@@ -202,7 +205,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
 
         queuedCount += batch.length
         const task = queue.enqueue(
-            () => sendPreparedBatch(contents, batch, newsletterBatchId, siteId, emailBatchId, template, policy),
+            () => sendPreparedBatch(contents, batch, newsletterBatchId, watch, emailBatchId, template, policy),
             emailBatchId,
             batch.length
         ).then(() => { settledTasks++ }, () => { settledTasks++; failedTasks++ })
@@ -232,9 +235,9 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
             }
 
             alreadyQueuedOrSent.add(toEmail)
-            const suppression = suppressedRecipients.get(toEmail)
+            const suppression = watch.updates.get(toEmail) ?? suppressedRecipients.get(toEmail)
             if (suppression) {
-                suppressedCount++
+                watch.skipped++
                 await recordSuppressedRecipient(prepared, suppression, newsletterBatchId, siteId, emailBatchId)
                 continue
             }
@@ -261,7 +264,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
         emailCount,
         queuedCount,
         skippedCount,
-        suppressedCount,
+        suppressedCount: watch.skipped,
         bulkEnabled,
         bulkSendSize,
         emailBatchId
@@ -272,7 +275,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
         failed: failedTasks,
         countUnit: "send-tasks",
         skipped: skippedCount,
-        suppressed: suppressedCount,
+        suppressed: watch.skipped,
         durationMs: Math.round(performance.now() - startedAt),
     }, "newsletter batch completed")
 
@@ -351,31 +354,52 @@ async function sendPreparedBatch(
     contents: MailgunMessage,
     batch: PreparedEmail[],
     newsletterBatchId: string,
-    siteId: string,
+    watch: SuppressionWatch,
     emailBatchId: string,
     template: BulkTemplate | null,
     policy: SendPolicy,
 ) {
     policy.check()
+    const { siteId } = watch
     const preview = getBoolean(contents["o:testmode"], false)
     const keys = batch.map(item => deliveryKey(siteId, emailBatchId, newsletterBatchId, getPreparedToEmail(item), preview))
     const { owned, pending } = await reserveDispatches(newsletterBatchId, keys)
-    const claimed = batch.flatMap((prepared, index) => {
+    let claimed = batch.flatMap((prepared, index) => {
         const id = owned[index]
         return id ? [{ prepared, id }] : []
     })
     if (claimed.length) {
-        const bulk = template !== null && claimed.length > 1
         let results: Entry[]
         let refund: () => void
         try {
-            refund = await policy.acquire(claimed.length)
-            policy.check()
+            // A preference can change during reservation or pacing. After any
+            // asynchronous omission write, check again before entering the SDK.
+            for (;;) {
+                refund = await policy.acquire(claimed.length)
+                policy.check()
+                if (!watch.updates.size) break
+                const blocked = claimed.filter(({ prepared }) =>
+                    watch.updates.has(normalizeEmailAddress(getPreparedToEmail(prepared))))
+                if (!blocked.length) break
+                refund()
+                for (const { prepared } of blocked) {
+                    const row = watch.updates.get(normalizeEmailAddress(getPreparedToEmail(prepared)))!
+                    await recordSuppressedRecipient(prepared, row, newsletterBatchId, siteId, emailBatchId)
+                    watch.skipped++
+                }
+                await releaseRejected(blocked.map(item => item.id))
+                claimed = claimed.filter(item => !blocked.includes(item))
+                if (!claimed.length) {
+                    if (pending) throw new Error("Unconfirmed earlier sends in suppressed batch")
+                    return
+                }
+            }
         } catch (error) {
             // These claims never reached the SDK.
             await releaseRejected(claimed.map(item => item.id))
             throw error
         }
+        const bulk = template !== null && claimed.length > 1
         try {
             results = await submitToSes(contents, claimed, bulk ? template : null)
         } catch (error) {
@@ -386,7 +410,7 @@ async function sendPreparedBatch(
                 await releaseRejected(claimed.map(item => item.id))
                 log.warn({ newsletterBatchId }, "SES bulk permission denied, using individual sends")
                 for (const { prepared } of claimed) {
-                    await sendPreparedBatch(contents, [prepared], newsletterBatchId, siteId, emailBatchId, null, policy)
+                    await sendPreparedBatch(contents, [prepared], newsletterBatchId, watch, emailBatchId, null, policy)
                 }
                 if (pending) throw new Error("Unconfirmed earlier sends in fallback batch")
                 return

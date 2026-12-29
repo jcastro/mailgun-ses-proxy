@@ -3,6 +3,8 @@ import { classifyNotificationSuppression, type NotificationEvent } from "@/lib/c
 import { getNewsletterMessage, saveNewsletterNotification, prisma } from "../database/db"
 import { applyNewsletterSuppression } from "../suppression-service"
 import { recoverDispatch } from "../database/dispatch"
+import { suppressionCommitted } from "../active-suppressions"
+import logger from "@/lib/core/logger"
 
 function isGhostNewsletterEvent(event: NotificationEvent) {
     return Boolean(event.tags.siteId?.length && event.tags.batchId?.length)
@@ -16,10 +18,15 @@ async function saveNewsletterNotificationWithSuppression(event: NotificationEven
             await saveNewsletterNotification(event)
             return
         }
-        await prisma.$transaction(async tx => {
+        const row = await prisma.$transaction(async tx => {
             await saveNewsletterNotification(event, tx)
-            await applyNewsletterSuppression(event, decision, tx)
+            return applyNewsletterSuppression(event, decision, tx)
         })
+        if (row?.active) {
+            suppressionCommitted(row)
+            const { siteId, reason, failureCount } = row
+            logger.warn({ siteId, reason, failureCount }, "recipient added to local suppression list")
+        }
     } catch (error) {
         // The unique constraint serializes competing deliveries. Check outside the
         // rolled-back transaction; unrelated constraint failures must still retry.

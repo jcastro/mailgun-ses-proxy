@@ -1,12 +1,10 @@
 import type { NotificationEvent, SuppressionDecision } from "@/lib/core/aws-utils"
-import logger from "@/lib/core/logger"
 import { Prisma } from "@/lib/generated"
 import {
     getNewsletterMessageForSuppression,
     upsertRecipientSuppression,
 } from "./database/db"
 
-const log = logger.child({ service: "service:suppression-service" })
 const DEFAULT_TRANSIENT_BOUNCE_THRESHOLD = 3
 
 function getTransientBounceThreshold() {
@@ -23,7 +21,7 @@ export async function applyNewsletterSuppression(
     if (!message) return
 
     const threshold = getTransientBounceThreshold()
-    const result = await upsertRecipientSuppression({
+    return upsertRecipientSuppression({
         siteId: message.newsletterBatch.siteId,
         email: message.toEmail,
         reason: decision.reason,
@@ -36,12 +34,4 @@ export async function applyNewsletterSuppression(
         lastNewsletterBatchId: message.newsletterBatchId,
         metadata: decision.metadata,
     }, db)
-
-    if (result.active) {
-        log.warn({
-            siteId: message.newsletterBatch.siteId,
-            reason: result.reason,
-            failureCount: result.failureCount,
-        }, "recipient added to local suppression list")
-    }
 }
