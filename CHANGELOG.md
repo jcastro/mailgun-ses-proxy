@@ -2,6 +2,15 @@
 
 All notable changes are tracked through GitHub Releases.
 
+## 2.3.0 - 2026-12-29
+
+- Detect repeated sender failures across idle polls, drain current work on shutdown, stop scheduling on account/configuration pauses and bound rejection writes to a single group.
+- Enforce a process-wide rolling recipient budget across Ghost batches and individual fallback. Hold ambiguous SES responses for reconciliation rather than silently permitting another send.
+- Validate Ghost forms before enqueue, protect one-click unsubscribe links, distinguish topic changes from global unsubscribes and treat template failures as internal diagnostics. Carry an event cursor alongside numeric offsets.
+- Track exact Ghost fragment retries and SQS receipts. Read small metadata projections for new batches, with bounded legacy fallback. Usage responses now distinguish sent and locally suppressed records.
+- Never ask the caller to retry a confirmed transactional send just because local recording failed. Do not retain transactional HTML or subjects by default. Split build/runtime images and run lint in CI.
+- **Upgrade:** Back up MySQL and Compose, drain both queues and stop older workers before starting the new image. An additive migration adds three nullable columns and a unique index to NewsletterBatch. No historical replay, backfill, IAM changes or suppression changes. See [upgrade and rollback](https://github.com/jcastro/mailgun-ses-proxy/blob/v2.3.0/docs/releases/2.3.0.md).
+
 ## 2.2.2 - 2026-12-28
 
 - Keep SES `DeliveryDelay` notifications as informational `delayed` events in the dashboard, not failures in Ghost's event feed. Count each unresolved message once. A later delivery or bounce supersedes its delays.
