@@ -19,22 +19,24 @@ function getBatchSize(value: unknown, fallback: number) {
  * Processes the newsletter queue (Ghost CMS batches).
  * Uses a long visibility timeout to handle large batch sends.
  */
-export async function processNewsletterQueue() {
+export async function processNewsletterQueue(signal?: AbortSignal) {
     await startWorker({
+        signal,
         name: "newsletter-sender",
         queueUrl: QUEUE_URL.NEWSLETTER!,
         visibilityTimeout: getPositiveNumber(process.env.NEWSLETTER_VISIBILITY_TIMEOUT, 1800),
         receiveBatchSize: getBatchSize(process.env.NEWSLETTER_WORKER_BATCH_SIZE, 1),
         messageAttributeNames: ["siteId", "from"],
-        handler: validateAndSend
+        handler: message => validateAndSend(message, signal)
     })
 }
 
 /**
  * Processes delivery/bounce events for newsletter emails.
  */
-export async function processNewsletterEventsQueue() {
+export async function processNewsletterEventsQueue(signal?: AbortSignal) {
     await startWorker({
+        signal,
         name: "newsletter-events",
         queueUrl: QUEUE_URL.NEWSLETTER_NOTIFICATION!,
         receiveBatchSize: getBatchSize(process.env.SQS_EVENT_RECEIVE_BATCH_SIZE, 10),
@@ -46,8 +48,9 @@ export async function processNewsletterEventsQueue() {
 /**
  * Processes delivery/bounce events for system/transactional emails.
  */
-export async function processSystemEventsQueue() {
+export async function processSystemEventsQueue(signal?: AbortSignal) {
     await startWorker({
+        signal,
         name: "system-events",
         queueUrl: QUEUE_URL.SYSTEM_NOTIFICATION!,
         receiveBatchSize: getBatchSize(process.env.SQS_EVENT_RECEIVE_BATCH_SIZE, 10),
