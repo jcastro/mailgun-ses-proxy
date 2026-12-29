@@ -22,6 +22,7 @@ interface WorkerConfig {
     messageAttributeNames?: string[]
     systemAttributeNames?: MessageSystemAttributeName[]
     maxPolls?: number
+    signal?: AbortSignal
     handler: (message: Message) => Promise<WorkerHandlerResult>
 }
 
@@ -103,10 +104,12 @@ export async function startWorker(config: WorkerConfig) {
 
     let pollCount = 0
 
-    while (pollCount < maxPolls) {
+    while (pollCount < maxPolls && !config.signal?.aborted) {
         pollCount++
         health.polling()
         const controller = new AbortController()
+        const cancelPoll = () => controller.abort()
+        config.signal?.addEventListener("abort", cancelPoll, { once: true })
         const timeout = setTimeout(() => controller.abort(), pollTimeoutSeconds * 1000)
         timeout.unref?.()
 
@@ -124,11 +127,14 @@ export async function startWorker(config: WorkerConfig) {
 
             const processedMessages: Message[] = []
             let errors = 0
+            let retries = 0
             for (const message of Messages) {
+                if (config.signal?.aborted) break
                 health.processing()
                 try {
                     const result = await handler(message)
                     if (shouldDeleteMessage(result)) processedMessages.push(message)
+                    else retries++
                 } catch (error) {
                     errors++
                     log.error({ name, messageId: message.MessageId, err: error }, "Error processing message")
@@ -137,8 +143,17 @@ export async function startWorker(config: WorkerConfig) {
 
             health.polling()
             const deleted = await deleteMessages(name, queueUrl, processedMessages, Math.ceil(pollTimeoutSeconds * 1000))
-            health.complete(deleted && errors !== Messages.length)
+            health.complete(deleted)
+            // Event handlers return retry while waiting for an earlier SES write.
+            // The sender returns retry on processing failures, including failed reads.
+            if (deleted && processedMessages.length) {
+                health.progress(true)
+            } else if (errors || !deleted || (retries && name === "newsletter-sender")) {
+                const stalled = health.progress(false)
+                log.warn({ name, stalled, retries, errors, deleted }, "SQS poll made no progress")
+            }
         } catch (error) {
+            if (config.signal?.aborted) return
             health.complete(false)
             const isAbortError = error instanceof Error && error.name === "AbortError"
             if (isAbortError) {
@@ -149,6 +164,7 @@ export async function startWorker(config: WorkerConfig) {
             // exponential backoff or simple delay on polling error
             await new Promise(resolve => setTimeout(resolve, 5000))
         } finally {
+            config.signal?.removeEventListener("abort", cancelPoll)
             clearTimeout(timeout)
         }
     }

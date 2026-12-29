@@ -120,7 +120,7 @@ export async function addNewsletterToQueue(message: MailgunMessage, siteId: stri
  *    already-sent recipients are skipped via idempotency check
  *  - Persistent failures remain retryable for the SQS redrive policy/dead-letter queue.
  */
-export async function validateAndSend(message: Message) {
+export async function validateAndSend(message: Message, signal?: AbortSignal) {
     const batchId = message.Body
     const siteId = message.MessageAttributes?.["siteId"]?.StringValue
     const from = message.MessageAttributes?.["from"]?.StringValue
@@ -133,7 +133,7 @@ export async function validateAndSend(message: Message) {
     const receiveCount = parseInt(message.Attributes?.ApproximateReceiveCount || "0")
 
     try {
-        await processBatch(siteId, batchId)
+        await processBatch(siteId, batchId, signal)
         return "delete" as const
     } catch (e) {
         // Leave the message in SQS — it will be re-delivered after the visibility timeout.
@@ -149,7 +149,7 @@ export async function validateAndSend(message: Message) {
  * Loads a newsletter batch from the DB and sends all emails via a rate-limited concurrent queue.
  * Throws if any recipients fail, so the SQS message is kept for retry.
  */
-async function processBatch(siteId: string, newsletterBatchId: string) {
+async function processBatch(siteId: string, newsletterBatchId: string, signal?: AbortSignal) {
     const contents = await getNewsletterContent(newsletterBatchId, siteId)
     if (!contents) {
         throw new Error(`Newsletter batch not found: ${newsletterBatchId}`)
@@ -206,6 +206,7 @@ async function processBatch(siteId: string, newsletterBatchId: string) {
     log.info({ siteId, emailBatchId, bulkEnabled, bulkSendSize, maxPendingTasks }, "processing newsletter batch")
     try {
         for (const prepared of preparePayloadIterator(contents, siteId, { deferContent: bulkEnabled })) {
+            signal?.throwIfAborted()
             emailCount++
             const toEmail = normalizeEmailAddress(getPreparedToEmail(prepared))
             if (!toEmail || alreadyQueuedOrSent.has(toEmail)) {

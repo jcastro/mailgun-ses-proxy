@@ -23,14 +23,29 @@ const handler = (req: IncomingMessage, res: ServerResponse) => {
 }
 
 app.prepare().then(() => {
-    createServer(handler).listen(port)
+    const server = createServer(handler).listen(port)
+    const stop = new AbortController()
+    const workers: Promise<void>[] = []
+    const shutdown = async (code: number) => {
+        if (stop.signal.aborted) return
+        stop.abort()
+        const deadline = setTimeout(() => process.exit(1), 25_000)
+        deadline.unref()
+        const closed = new Promise<void>(resolve => server.close(() => resolve()))
+        await Promise.allSettled([...workers, closed])
+        await app.close()
+        process.exit(code)
+    }
+    for (const signal of ["SIGINT", "SIGTERM"]) {
+        process.once(signal, () => { void shutdown(0) })
+    }
     const type = dev ? "development" : process.env.NODE_ENV
     logger.info(`> Server listening at http://localhost:${port} as ${type}`)
 
     const startBackgroundWorker = (
         name: string,
         queueUrl: string | undefined,
-        worker: () => Promise<void>,
+        worker: (signal: AbortSignal) => Promise<void>,
         options: { required?: boolean } = { required: true }
     ) => {
         if (!queueUrl) {
@@ -39,9 +54,10 @@ app.prepare().then(() => {
             return
         }
 
-        worker()
-            .catch((e) => { logger.error(e, `${name} queue crashed`) })
-            .finally(() => process.exit(1))
+        const work = worker(stop.signal)
+        workers.push(work)
+        void work.catch((err) => logger.error({ err, name }, "Queue crashed"))
+            .then(() => shutdown(1))
     }
 
     // Process only the queues configured for this deployment.

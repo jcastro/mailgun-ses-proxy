@@ -64,6 +64,18 @@ describe("public readiness", () => {
         expect((await GET()).status).toBe(503)
     })
 
+    it("requires actual progress to clear a repeated processing failure", () => {
+        vi.stubEnv("NEWSLETTER_QUEUE", "configured")
+        const sender = trackWorker("newsletter-sender", 35, 3600)
+        for (let i = 0; i < 3; i++) {
+            sender.progress(false)
+            sender.complete(true)
+        }
+        expect(workersReady()).toBe(false)
+        sender.progress(true)
+        expect(workersReady()).toBe(true)
+    })
+
     it("tolerates a transient error, reports repeated errors and recovers after a good poll", () => {
         vi.stubEnv("NEWSLETTER_NOTIFICATION_QUEUE", "configured")
         const worker = trackWorker("newsletter-events", 35, 30)
