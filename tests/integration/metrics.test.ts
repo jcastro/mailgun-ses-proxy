@@ -51,7 +51,8 @@ describe.skipIf(!testUrl)("dashboard metrics and Ghost paging (real MySQL)", () 
         try {
             await prisma.newsletterBatch.create({ data: {
                 id, batchId: "campaign", siteId, fromEmail: "sender@example.com",
-                contents: JSON.stringify({ subject: "Newsletter", "o:testmode": "yes", to: "a@example.org,b@example.org" }),
+                contents: JSON.stringify({ subject: "Newsletter", "o:testmode": "yes", to: "a@example.org,b@example.org",
+                    html: "not-a-tag", "o:tag": ["system-news", "updates"] }),
             } })
             const summaries = await batchMetadata([id, id], getMailgunMessageMetadata, siteId)
             expect(summaries.size).toBe(1)
@@ -78,14 +79,22 @@ describe.skipIf(!testUrl)("dashboard metrics and Ghost paging (real MySQL)", () 
                 totalDelayed: 1, totalBounced: 1, totalFailed: 2, bounceRate: 25, openRate: 100,
             })
             expect((await newsletterMetrics(randomUUID())).totalMessages).toBe(0)
-            const page = (start: number) => getEmailEvents({
-                siteId, limit: 1, start, begin: 0, end: 2_000_000_000, order: "asc",
+            const page = (start: number, tags?: string, site = siteId) => getEmailEvents({
+                siteId: site, tags, limit: 1, start, begin: 0, end: 2_000_000_000, order: "asc",
                 type: "opened", url: "https://proxy.example/events",
             })
             const first = await page(0), second = await page(1)
             expect(first.items[0].message.headers.subject).toBe("Newsletter")
             expect(first.items[0].flags?.["is-test-mode"]).toBe(false)
             expect(first.items[0].id).not.toBe(second.items[0].id)
+            for (const metadata of [null, JSON.stringify({ subject: "Newsletter", "o:tag": ["system-news", "updates"] })]) {
+                if (metadata) await prisma.newsletterBatch.update({ where: { id }, data: { metadata } })
+                expect((await page(0, "system-news AND updates")).items).toHaveLength(1)
+                expect((await page(0, "not-a-tag")).items).toHaveLength(0)
+                expect((await page(0, "news")).items).toHaveLength(0)
+                expect((await page(0, "Newsletter")).items).toHaveLength(0)
+                expect((await page(0, "updates", randomUUID())).items).toHaveLength(0)
+            }
         } finally {
             await prisma.newsletterNotifications.deleteMany({ where: { messageId: { in: ids } } })
             await prisma.newsletterMessages.deleteMany({ where: { newsletterBatchId: id } })

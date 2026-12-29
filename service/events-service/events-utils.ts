@@ -29,11 +29,14 @@ function continuation(params: EventsProps) {
     try { position = new URL(params.url).searchParams.get("position") } catch { return }
     const match = position?.match(/^(asc|desc):(\d+):(\d{1,15}):([A-Za-z0-9_-]{1,128})$/)
     if (!match || match[1] !== params.order || Number(match[2]) !== params.start) return
-    const timestamp = new Date(Number(match[3]))
-    const cmp = params.order === "asc" ? "gt" : "lt"
+    return after(params.order, new Date(Number(match[3])), match[4])
+}
+
+function after(order: EventsProps["order"], timestamp: Date, id: string) {
+    const cmp = order === "asc" ? "gt" : "lt"
     return [
         { timestamp: { [cmp]: timestamp } },
-        { timestamp, id: { [cmp]: match[4] } },
+        { timestamp, id: { [cmp]: id } },
     ]
 }
 
@@ -83,10 +86,10 @@ export async function getEmailEvents(params: EventsProps) {
         lt: new Date(params.end * 1000) 
     };
 
-    const position = continuation(params)
-    const events = await eventRows({
-        skip: position ? 0 : skip,
-        take,
+    let position = continuation(params)
+    const read = (offset: number, size: number) => eventRows({
+        skip: offset,
+        take: size,
         orderBy: [{ timestamp: params.order }, { id: params.order }],
         where: {
             // Delays are internal diagnostics. Exclude them before paginating Ghost's feed.
@@ -96,15 +99,42 @@ export async function getEmailEvents(params: EventsProps) {
                 newsletterBatch: {
                     siteId: params.siteId,
                     ...(customTags.length ? {
-                        AND: customTags.map((tag) => ({
-                            contents: { contains: tag },
-                        })),
+                        // Cheap candidate filter only. A matching subject, HTML
+                        // fragment or partial tag is not proof of membership.
+                        AND: customTags.map(tag => ({ OR: [
+                            { metadata: { contains: JSON.stringify(tag) } },
+                            { metadata: null, contents: { contains: JSON.stringify(tag).slice(1, -1) } },
+                        ] })),
                     } : {}),
                 }
             },
             timestamp: timeRange,
         },
     }, params.siteId)
+
+    let events: Awaited<ReturnType<typeof eventRows>>
+    if (!customTags.length) {
+        events = await read(position ? 0 : skip, take)
+    } else {
+        // Offsets and limits count matches, not candidates. Seek by the last
+        // scanned row internally, but expose only the last returned event.
+        events = []
+        let remaining = position ? 0 : skip
+        const size = Math.max(64, Math.min(256, take))
+        while (events.length < take) {
+            const rows = await read(0, size)
+            for (const row of rows) {
+                const tags = row.newsletter.newsletterBatch.metadata.tags
+                if (!customTags.every(tag => tags.includes(tag))) continue
+                if (remaining > 0) { remaining--; continue }
+                events.push(row)
+                if (events.length === take) break
+            }
+            if (rows.length < size) break
+            const last = rows[rows.length - 1]
+            position = after(params.order, last.timestamp, last.id)
+        }
+    }
 
     const nextUrl = getNextPageUrl(params, skip + take, events.at(-1))
     return formatAsMailgunEvent(events, nextUrl)
