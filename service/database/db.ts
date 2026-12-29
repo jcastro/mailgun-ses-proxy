@@ -1,4 +1,6 @@
 import { MailgunMessage } from "@/types/mailgun"
+import { createHash } from "node:crypto"
+import { compactMetadata } from "@/lib/core/mailgun-metadata"
 import { NotificationEvent } from "../../lib/core/aws-utils"
 import { safeStringify } from "../../lib/core/common"
 import { normalizeEmailAddress, uniqueNormalizedEmails } from "../../lib/core/email-address"
@@ -18,15 +20,27 @@ export async function createNewsletterBatchEntry(siteId: string, message: Mailgu
     const batchId = message["v:email-id"] || "no-batch-id-provided"
     const contents = safeStringify(message)
     const fromEmail = message.from
-    return prisma.newsletterBatch.create({
-        select: { id: true },
-        data: {
-            siteId,
-            batchId,
-            contents,
-            fromEmail,
-        },
-    })
+    const preview = ["true", "1", "yes", "on"].includes(String(message["o:testmode"]).toLowerCase())
+    // Deduplicate exact retransmissions only. A campaign normally has multiple chunks.
+    const requestKey = !preview && /^[a-f0-9]{24}$/i.test(batchId)
+        ? createHash("sha256").update(JSON.stringify([siteId, batchId])).update(contents).digest("hex")
+        : null
+    const select = { id: true, queueMessageId: true }
+    try {
+        return await prisma.newsletterBatch.create({
+            select,
+            data: { siteId, batchId, contents, fromEmail, requestKey, metadata: compactMetadata({ ...message }) },
+        })
+    } catch (error) {
+        if (!requestKey || (error as { code?: string })?.code !== "P2002") throw error
+        const existing = await prisma.newsletterBatch.findUnique({ where: { requestKey, siteId, batchId }, select })
+        if (!existing) throw error
+        return existing
+    }
+}
+
+export function markBatchQueued(id: string, queueMessageId: string) {
+    return prisma.newsletterBatch.update({ where: { id }, data: { queueMessageId }, select: { id: true } })
 }
 
 export async function createNewsletterEntry(

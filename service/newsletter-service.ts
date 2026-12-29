@@ -22,6 +22,7 @@ import {
 } from "./database/dispatch"
 import {
     createNewsletterBatchEntry,
+    markBatchQueued,
     saveLocalSuppression,
     createNewsletterErrors,
     getActiveSuppressedRecipients,
@@ -101,7 +102,8 @@ function getPreparedRecipientData(prepared: PreparedEmail) {
 export async function addNewsletterToQueue(message: MailgunMessage, siteId: string) {
     validateNewsletterMessage(message)
 
-    const { id } = await createNewsletterBatchEntry(siteId, message)
+    const { id, queueMessageId } = await createNewsletterBatchEntry(siteId, message)
+    if (queueMessageId) return { batchId: message["v:email-id"], messageId: queueMessageId }
     const response = await sqsClient().send(new SendMessageCommand({
         QueueUrl: QUEUE_URL.NEWSLETTER,
         MessageBody: String(id),
@@ -111,6 +113,14 @@ export async function addNewsletterToQueue(message: MailgunMessage, siteId: stri
         },
     }))
 
+    if (response.MessageId) {
+        try {
+            await markBatchQueued(id, response.MessageId)
+        } catch (err) {
+            // SQS accepted it. Do not ask Ghost to publish the same work again.
+            log.error({ err, batchId: id }, "SQS accepted batch but saving receipt failed")
+        }
+    }
     log.info({ batchId: message["v:email-id"], messageId: response.MessageId }, "newsletter queued to SQS")
     return { batchId: message["v:email-id"], messageId: response.MessageId }
 }

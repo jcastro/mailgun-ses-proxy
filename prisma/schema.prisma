@@ -15,6 +15,9 @@ model NewsletterBatch {
   siteId              String
   fromEmail           String               @db.Text
   contents            String               @db.LongText
+  metadata            String?              @db.LongText
+  requestKey          String?              @unique @db.Char(64)
+  queueMessageId      String?
   batchId             String
   created             DateTime             @default(now())
   NewslettersMessages NewsletterMessages[]

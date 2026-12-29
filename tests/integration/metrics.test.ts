@@ -4,6 +4,38 @@ import { describe, expect, it, vi } from "vitest"
 
 const testUrl = process.env.TEST_DATABASE_URL
 describe.skipIf(!testUrl)("dashboard metrics and Ghost paging (real MySQL)", () => {
+    it("reuses exact submissions under contention without merging previews or distinct chunks", async () => {
+        if (!testUrl || !new URL(testUrl).pathname.endsWith("_test")) throw new Error("Requires *_test database")
+        vi.stubEnv("DATABASE_URL", testUrl)
+        vi.resetModules()
+        const { prisma, createNewsletterBatchEntry: submit, markBatchQueued } = await import("@/service/database/db")
+        const { batchMetadata } = await import("@/service/database/batch-metadata")
+        const { getMailgunMessageMetadata } = await import("@/lib/core/mailgun-metadata")
+        const site = randomUUID()
+        const message = {
+            from: "from@example.org", to: "a@example.org", "v:email-id": "0123456789abcdef01234567",
+            subject: "News", html: "x".repeat(262144),
+        }
+        try {
+            const [a, b] = await Promise.all([submit(site, message), submit(site, message)])
+            expect(a.id).toBe(b.id)
+            await markBatchQueued(a.id, "sqs-receipt")
+            expect((await submit(site, message)).queueMessageId).toBe("sqs-receipt")
+            expect((await submit(site, { ...message, to: "b@example.org" })).id).not.toBe(a.id)
+            const preview = { ...message, "o:testmode": true }
+            const p = await submit(site, preview)
+            expect((await submit(site, preview)).id).not.toBe(p.id)
+            const summary = await batchMetadata([a.id, p.id], getMailgunMessageMetadata, site)
+            expect(summary.get(a.id)?.metadata).toMatchObject({ subject: "News", testMode: false, recipientCount: 1 })
+            expect(summary.get(p.id)?.metadata.testMode).toBe(true)
+            expect(await prisma.newsletterBatch.count({ where: { siteId: site } })).toBe(4)
+        } finally {
+            await prisma.newsletterBatch.deleteMany({ where: { siteId: site } })
+            await prisma.$disconnect()
+            vi.unstubAllEnvs()
+        }
+    })
+
     it("separates local skips, unique events, delayed and resolved failures", async () => {
         if (!testUrl || !new URL(testUrl).pathname.endsWith("_test")) throw new Error("Requires *_test database")
         vi.stubEnv("DATABASE_URL", testUrl)
