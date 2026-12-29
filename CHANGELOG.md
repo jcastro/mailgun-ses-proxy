@@ -2,6 +2,12 @@
 
 All notable changes are tracked through GitHub Releases.
 
+## 2.3.1 - 2026-12-29
+
+- Filter custom newsletter tags by exact membership before offsets and page limits. Subjects, HTML and partial matches no longer count as tags. Leave the default Ghost feed on its fast path.
+- Validate dashboard page sizes and offsets, stabilize ordering and support independent error pages via `errorPage` and `errorLimit` (50 by default, 100 maximum). Keep `errors.data` and `errors.total`.
+- No new migration since 2.3.0. When upgrading from 2.2.x, follow the [2.3.0 upgrade and rollback checklist](https://github.com/jcastro/mailgun-ses-proxy/blob/v2.3.1/docs/releases/2.3.0.md) for the additive schema change, queue receipts and sending safeguards.
+
 ## 2.3.0 - 2026-12-29
 
 - Detect repeated sender failures across idle polls, drain current work on shutdown, stop scheduling on account/configuration pauses and bound rejection writes to a single group.
