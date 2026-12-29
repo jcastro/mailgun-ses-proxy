@@ -17,6 +17,7 @@ services:
       retries: 12
 
   proxy:
+    stop_grace_period: 30s
     image: ${IMAGE:-ghcr.io/jcastro/mailgun-ses-proxy:latest}
     restart: unless-stopped
     depends_on:

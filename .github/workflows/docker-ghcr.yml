@@ -71,6 +71,8 @@ jobs:
       - name: Build and smoke-test the actual Docker runtime
         run: |
           docker build -f dockerfile -t proxy-ci .
+          docker image inspect proxy-ci --format='Runtime image bytes: {{.Size}}'
+          docker run --rm --entrypoint sh proxy-ci -c 'test ! -d node_modules/vitest && test ! -d node_modules/eslint && test ! -d .next/cache && test -f lib/generated/index.js'
           node tests/fixtures/sqs-readiness.mjs &
           sqs_pid=$!
           trap 'kill "$sqs_pid"; docker logs proxy-ci; docker rm -f proxy-ci' EXIT
