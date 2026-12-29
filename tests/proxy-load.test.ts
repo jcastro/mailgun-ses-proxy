@@ -38,8 +38,9 @@ vi.mock("@/lib/database", () => ({
             },
         },
         newsletterBatch: {
-            async findMany({ where }: { where: { id: { in: string[] } } }) {
+            async findMany({ where, select }: { where: { id: { in: string[] } }, select: { metadata?: boolean } }) {
                 const ids = where.id.in
+                if (select.metadata) return ids.map(id => ({ id, metadata: null }))
                 state.largest = Math.max(state.largest, ids.length)
                 return ids.map(id => ({
                     id, siteId: "test", batchId: "campaign", fromEmail: "from@example.org",

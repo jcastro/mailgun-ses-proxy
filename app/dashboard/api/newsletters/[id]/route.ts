@@ -3,6 +3,7 @@ import { newsletterMetrics } from "@/service/dashboard-metrics"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
 import logger from "@/lib/core/logger"
 import { getMailgunMessageMetadata } from "@/lib/core/mailgun-metadata"
+import { batchMetadata } from "@/service/database/batch-metadata"
 import { NextRequest } from "next/server"
 
 const log = logger.child({ path: "dashboard/api/newsletters/[id]" })
@@ -21,17 +22,7 @@ export async function GET(req: NextRequest, { params }: PathParam) {
         const page = Math.max(1, parseInt(searchParams.get("page") || "1"))
         const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") || "20")))
 
-        const batch = await prisma.newsletterBatch.findUnique({
-            where: { id },
-            select: {
-                id: true,
-                siteId: true,
-                batchId: true,
-                fromEmail: true,
-                contents: true,
-                created: true,
-            },
-        })
+        const batch = (await batchMetadata([id], getMailgunMessageMetadata)).get(id)
 
         if (!batch) {
             return Response.json({ error: "Batch not found" }, { status: 404 })
@@ -76,7 +67,7 @@ export async function GET(req: NextRequest, { params }: PathParam) {
                 },
             }),
         ])
-        const metadata = getMailgunMessageMetadata(batch.contents, batch.fromEmail)
+        const { metadata } = batch
         const records = metrics.totalMessages + metrics.totalSuppressed
 
         return Response.json({

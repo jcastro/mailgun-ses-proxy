@@ -77,6 +77,16 @@ export function getEventMetadata(
     }
 }
 
+// Keep the raw flag: Ghost and the dashboard interpret test mode differently.
+export function compactMetadata(message: StoredMailgunMessage) {
+    return JSON.stringify({
+        from: message.from, subject: message.subject,
+        "o:tag": getMailgunTags(message), "o:testmode": message["o:testmode"],
+        "o:tracking-opens": message["o:tracking-opens"], "o:deliverytime": message["o:deliverytime"],
+        recipientCount: splitAddresses(message.to).length,
+    })
+}
+
 export function getMailgunMessageMetadata(
     input: StoredMailgunMessage | string | null | undefined,
     fallbackFromEmail?: string | null
@@ -84,7 +94,8 @@ export function getMailgunMessageMetadata(
     const message = asMessage(input)
     return {
         ...getEventMetadata(message, fallbackFromEmail),
-        recipientCount: splitAddresses(message.to).length || Object.keys(parseRecipientVariables(message["recipient-variables"])).length,
+        recipientCount: typeof message.recipientCount === "number" && !message.to
+            ? message.recipientCount : splitAddresses(message.to).length || Object.keys(parseRecipientVariables(message["recipient-variables"])).length,
         testMode: parseMailgunBoolean(message["o:testmode"]) || false,
         trackingOpens: parseMailgunBoolean(message["o:tracking-opens"]),
         deliveryTime: typeof message["o:deliverytime"] === "string" ? message["o:deliverytime"] : undefined,
