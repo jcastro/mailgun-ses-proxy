@@ -27,6 +27,8 @@ jobs:
         env:
           MYSQL_ROOT_PASSWORD: test-only-password
           MYSQL_DATABASE: proxy_test
+          MYSQL_USER: proxy_ci
+          MYSQL_PASSWORD: test-only-password
         ports:
           - 3306:3306
         options: >-
@@ -59,8 +61,8 @@ jobs:
 
       - name: Test database transactions
         env:
-          DATABASE_URL: mysql://root:test-only-password@127.0.0.1:3306/proxy_test
-          TEST_DATABASE_URL: mysql://root:test-only-password@127.0.0.1:3306/proxy_test
+          DATABASE_URL: mysql://proxy_ci:test-only-password@127.0.0.1:3306/proxy_test
+          TEST_DATABASE_URL: mysql://proxy_ci:test-only-password@127.0.0.1:3306/proxy_test
         run: |
           npm run db:migrate
           runPrismaTests=true npx vitest --run tests/integration/ tests/prisma-orm.test.ts
@@ -80,7 +82,7 @@ jobs:
             -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test -e AWS_MAX_ATTEMPTS=1 \
             -e AWS_ENDPOINT_URL_SQS=http://127.0.0.1:4321 -e SQS_REGION=eu-west-1 \
             -e NEWSLETTER_QUEUE=http://127.0.0.1:4321/000000000000/newsletter \
-            -e DATABASE_URL='mysql://root:test-only-password@127.0.0.1:3306/proxy_test' \
+            -e DATABASE_URL='mysql://proxy_ci:test-only-password@127.0.0.1:3306/proxy_test' \
             -e PORT=4300 -e API_KEY=test-only-api-key \
             -e DASHBOARD_JWT_SECRET=test-only-session-secret-at-least-32-characters \
             -e DASHBOARD_ADMIN_EMAIL=operator@example.com \
@@ -107,6 +109,30 @@ jobs:
             done
             test "$code" = "$expected"
             curl --fail --silent http://127.0.0.1:4321/online
+          done
+
+      - name: Rehearse a release rollback against the migrated test database
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+        env:
+          DATABASE_URL: mysql://proxy_ci:test-only-password@127.0.0.1:3306/proxy_test
+          TEST_DATABASE_URL: mysql://proxy_ci:test-only-password@127.0.0.1:3306/proxy_test
+          PREVIOUS_IMAGE: ghcr.io/jcastro/mailgun-ses-proxy:v2.2.2@sha256:2f5fc7be6b2d424f1819c84ef48cc78f59520c734a9e0c6c18081a50f682b80f
+        run: |
+          set -euo pipefail
+          docker pull "$PREVIOUS_IMAGE"
+          container=''
+          trap 'if [ -n "$container" ]; then docker rm -f "$container"; fi' EXIT
+          for stage in upgrade rollback return; do
+            image=proxy-ci
+            if [ "$stage" = rollback ]; then image="$PREVIOUS_IMAGE"; fi
+            container=$(docker run -d --network host -e PORT=4301 -e DATABASE_URL -e TEST_DATABASE_URL \
+              -e AWS_EC2_METADATA_DISABLED=true -e STAGE="$stage" "$image")
+            curl --fail --silent --retry 20 --retry-delay 1 --retry-all-errors --max-time 3 \
+              http://127.0.0.1:4301/healthcheck
+            docker exec -i "$container" bun - < tests/fixtures/rollback.mjs
+            docker stop --time 30 "$container"
+            docker rm "$container"
+            container=''
           done
 
   docker:
