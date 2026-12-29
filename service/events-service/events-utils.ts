@@ -7,15 +7,34 @@ const DEFAULT_GHOST_TAGS = new Set(["bulk-email", "ghost-email"])
 /**
  * Generates the "next" URL for Mailgun pagination.
  */
-function getNextPageUrl(baseUrl: string, nextStart: number) {
+function getNextPageUrl(params: EventsProps, nextStart: number, last?: { timestamp: Date, id: string }) {
+    const baseUrl = params.url
     try {
         const url = new URL(baseUrl);
         url.searchParams.set("start", String(nextStart));
         url.searchParams.set("page", String(nextStart));
+        url.searchParams.set("end", String(params.end))
+        if (last) url.searchParams.set("position", [params.order, nextStart, last.timestamp.getTime(), last.id].join(":"))
+        else url.searchParams.delete("position")
         return url.toString();
     } catch {
         return `${baseUrl}?start=${nextStart}`;
     }
+}
+
+// Ghost's Mailgun SDK forwards the final URL component. Keep the legacy offset
+// for clients that only send a page number; never remove site or time filters.
+function continuation(params: EventsProps) {
+    let position: string | null
+    try { position = new URL(params.url).searchParams.get("position") } catch { return }
+    const match = position?.match(/^(asc|desc):(\d+):(\d{1,15}):([A-Za-z0-9_-]{1,128})$/)
+    if (!match || match[1] !== params.order || Number(match[2]) !== params.start) return
+    const timestamp = new Date(Number(match[3]))
+    const cmp = params.order === "asc" ? "gt" : "lt"
+    return [
+        { timestamp: { [cmp]: timestamp } },
+        { timestamp, id: { [cmp]: match[4] } },
+    ]
 }
 
 function parseOffset(value: string | null) {
@@ -64,13 +83,15 @@ export async function getEmailEvents(params: EventsProps) {
         lt: new Date(params.end * 1000) 
     };
 
+    const position = continuation(params)
     const events = await eventRows({
-        skip,
+        skip: position ? 0 : skip,
         take,
         orderBy: [{ timestamp: params.order }, { id: params.order }],
         where: {
             // Delays are internal diagnostics. Exclude them before paginating Ghost's feed.
-            type: { in: types, not: "delayed" },
+            type: { in: types, notIn: ["delayed", "rendering-failed", "subscriptionchanged"] },
+            ...(position ? { OR: position } : {}),
             newsletter: { 
                 newsletterBatch: {
                     siteId: params.siteId,
@@ -85,7 +106,7 @@ export async function getEmailEvents(params: EventsProps) {
         },
     }, params.siteId)
 
-    const nextUrl = getNextPageUrl(params.url, skip + take)
+    const nextUrl = getNextPageUrl(params, skip + take, events.at(-1))
     return formatAsMailgunEvent(events, nextUrl)
 }
 

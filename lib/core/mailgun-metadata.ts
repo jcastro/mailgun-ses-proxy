@@ -1,3 +1,5 @@
+import { splitAddresses } from "./email-address"
+
 export type StoredMailgunMessage = Record<string, unknown>
 
 export const DEFAULT_MAILGUN_TAGS = ["bulk-email", "ghost-email"]
@@ -10,13 +12,6 @@ function asArray(value: unknown): string[] {
     if (!value) return []
     if (Array.isArray(value)) return value.map(String).filter(Boolean)
     return [String(value)].filter(Boolean)
-}
-
-function asAddressList(value: unknown): string[] {
-    return asArray(value)
-        .flatMap((item) => item.split(","))
-        .map((item) => item.trim())
-        .filter(Boolean)
 }
 
 function parseRecipientVariables(value: unknown): Record<string, unknown> {
@@ -89,7 +84,7 @@ export function getMailgunMessageMetadata(
     const message = asMessage(input)
     return {
         ...getEventMetadata(message, fallbackFromEmail),
-        recipientCount: asAddressList(message.to).length || Object.keys(parseRecipientVariables(message["recipient-variables"])).length,
+        recipientCount: splitAddresses(message.to).length || Object.keys(parseRecipientVariables(message["recipient-variables"])).length,
         testMode: parseMailgunBoolean(message["o:testmode"]) || false,
         trackingOpens: parseMailgunBoolean(message["o:tracking-opens"]),
         deliveryTime: typeof message["o:deliverytime"] === "string" ? message["o:deliverytime"] : undefined,

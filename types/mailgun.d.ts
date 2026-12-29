@@ -62,7 +62,7 @@ export interface MailgunMessage {
     'o:mime-version'?: string;
   
      /** Custom recipient variables. */
-     'recipient-variables'?: { [recipient: string]: { [key: string]: any } };
+     'recipient-variables'?: string | { [recipient: string]: { [key: string]: any } };
   
       /** Template name. */
       template?: string;
