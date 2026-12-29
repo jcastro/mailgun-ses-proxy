@@ -67,7 +67,7 @@ export class SendPolicy {
             const now = performance.now()
             const wait = nextStart - now
             if (wait >= 1) {
-                await new Promise(resolve => setTimeout(resolve, Math.ceil(wait)))
+                await new Promise(resolve => { setTimeout(resolve, Math.ceil(wait)) })
                 continue
             }
             const until = now + count * 1000 / this.rate

@@ -253,7 +253,7 @@ describe('Performance Edge Cases', () => {
 
       vi.mocked(addNewsletterToQueue).mockImplementation(async (data) => {
         // Simulate slow network
-        await new Promise(resolve => setTimeout(resolve, slowNetworkDelay))
+        await new Promise(resolve => { setTimeout(resolve, slowNetworkDelay) })
         return {
           messageId: `slow-msg-${data['v:email-id']}`,
           batchId: data['v:email-id'],
@@ -339,7 +339,7 @@ describe('Performance Edge Cases', () => {
 
       vi.mocked(getNewsletterUsage).mockImplementation(async (input) => {
         // Simulate file I/O delay
-        await new Promise(resolve => setTimeout(resolve, Math.random() * 10))
+        await new Promise(resolve => { setTimeout(resolve, Math.random() * 10) })
         return {
           status: 'ok',
           data: {
@@ -527,7 +527,7 @@ describe('Performance Edge Cases', () => {
 
         requests.push(v1SendPost(request))
 
-        await new Promise(resolve => setTimeout(resolve, requestInterval))
+        await new Promise(resolve => { setTimeout(resolve, requestInterval) })
       }
 
       const responses = await Promise.all(requests)

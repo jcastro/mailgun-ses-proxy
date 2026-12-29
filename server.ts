@@ -31,7 +31,7 @@ app.prepare().then(() => {
         stop.abort()
         const deadline = setTimeout(() => process.exit(1), 25_000)
         deadline.unref()
-        const closed = new Promise<void>(resolve => server.close(() => resolve()))
+        const closed = new Promise<void>(resolve => { server.close(() => resolve()) })
         await Promise.allSettled([...workers, closed])
         await app.close()
         process.exit(code)

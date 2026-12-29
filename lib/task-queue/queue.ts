@@ -123,7 +123,7 @@ export class TaskQueue {
     if (this.head >= this.queue.length && this.runningCount === 0) {
       return Promise.resolve(this.getStats());
     }
-    return new Promise((resolve) => this.waitPromises.push(resolve));
+    return new Promise((resolve) => { this.waitPromises.push(resolve) });
   }
 
   public clear(): void {
@@ -149,7 +149,7 @@ export class TaskQueue {
 
       const delayMs = this.nextStartAt - performance.now();
       if (delayMs >= 1) {
-        await new Promise(resolve => setTimeout(resolve, delayMs));
+        await new Promise(resolve => { setTimeout(resolve, delayMs) });
         continue;
       }
 

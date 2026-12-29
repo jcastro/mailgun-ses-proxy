@@ -51,6 +51,9 @@ jobs:
       - name: Generate Prisma client
         run: DATABASE_URL='mysql://user:pass@127.0.0.1:3306/mailgun_ses_proxy' npm run db:generate
 
+      - name: Lint
+        run: npm run lint
+
       - name: Run tests
         run: npm run test:run
 

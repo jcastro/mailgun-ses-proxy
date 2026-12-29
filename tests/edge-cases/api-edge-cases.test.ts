@@ -579,9 +579,9 @@ describe('API Edge Cases', () => {
 
       // Simulate timeout
       vi.mocked(addNewsletterToQueue).mockImplementation(
-        () => new Promise((_, reject) => 
+        () => new Promise((_, reject) => {
           setTimeout(() => reject(new Error('Request timeout')), 100)
-        )
+        })
       )
 
       const response = await v3MessagesPost(request, { params })
