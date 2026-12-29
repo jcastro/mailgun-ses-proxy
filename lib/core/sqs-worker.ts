@@ -162,7 +162,7 @@ export async function startWorker(config: WorkerConfig) {
                 log.error({ name, err: error }, "SQS request failed")
             }
             // exponential backoff or simple delay on polling error
-            await new Promise(resolve => setTimeout(resolve, 5000))
+            await new Promise(resolve => { setTimeout(resolve, 5000) })
         } finally {
             config.signal?.removeEventListener("abort", cancelPoll)
             clearTimeout(timeout)

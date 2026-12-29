@@ -80,7 +80,7 @@ export async function confirmDispatches(records: Acceptance[]) {
             return
         } catch (error) {
             if (attempt === 2) throw error
-            await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)))
+            await new Promise(resolve => { setTimeout(resolve, 50 * (attempt + 1)) })
         }
     }
 }

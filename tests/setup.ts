@@ -1,5 +1,16 @@
 import { vi } from 'vitest'
 
+// Check both URLs before loading a real database client, including tests that
+// do not need to override DATABASE_URL themselves.
+if (process.env.TEST_DATABASE_URL || process.env.runPrismaTests === 'true') {
+  const url = new URL(process.env.TEST_DATABASE_URL || 'about:blank')
+  if (process.env.TEST_DATABASE_URL !== process.env.DATABASE_URL ||
+      url.protocol !== 'mysql:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+      !/^\/[A-Za-z0-9_]+_test$/.test(url.pathname) || url.search || url.hash) {
+    throw new Error('Integration tests require matching local MySQL URLs for a dedicated *_test database')
+  }
+}
+
 // Mock environment variables
 vi.stubEnv('SYSTEM_FROM_ADDRESS', 'system@example.com')
 vi.stubEnv('TRANSACTIONAL_CONFIGURATION_SET_NAME', 'test-config-set')

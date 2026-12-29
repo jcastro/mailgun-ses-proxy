@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { TaskQueue } from "../../lib/task-queue"; // Updated import
 
 describe("TaskQueue Class", () => {
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sleep = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms) });
 
   it("processes items and tracks completion", async () => {
     const queue = new TaskQueue({ rateLimit: 1000, maxConcurrent: 10 });

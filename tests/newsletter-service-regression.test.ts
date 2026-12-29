@@ -130,9 +130,9 @@ describe("Newsletter service regressions", () => {
         const releases: (() => void)[] = []
         sesSend.mockImplementation(() => {
             const id = batch++
-            return new Promise(resolve => releases.push(() => resolve({
+            return new Promise(resolve => { releases.push(() => resolve({
                 BulkEmailEntryResults: Array.from({ length: 50 }, (_, n) => ({ Status: "SUCCESS", MessageId: "ses-" + id + "-" + n })),
-            })))
+            })) })
         })
         let finished = false
         const result = service.validateAndSend({
@@ -142,7 +142,7 @@ describe("Newsletter service regressions", () => {
         expect(prepared).toBeLessThanOrEqual(200)
         for (let tick = 0; tick < 200 && !finished; tick++) {
             releases.splice(0).forEach(release => release())
-            await new Promise(resolve => setTimeout(resolve, 1))
+            await new Promise(resolve => { setTimeout(resolve, 1) })
         }
         expect(finished).toBe(true)
         expect(await result).toBe("delete")
