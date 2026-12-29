@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/database"
 import { eventRows } from "@/service/events-service/event-data"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
+import { dashboardPage } from "@/lib/dashboard/pagination"
 import logger from "@/lib/core/logger"
 import { formatAsMailgunEvent } from "@/lib/core/aws-utils"
 import { NextRequest } from "next/server"
@@ -16,8 +17,7 @@ export async function GET(req: NextRequest) {
         }
 
         const searchParams = req.nextUrl.searchParams
-        const page = Math.max(1, parseInt(searchParams.get("page") || "1"))
-        const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") || "20")))
+        const { page, limit } = dashboardPage(searchParams)
         const type = searchParams.get("type") || ""
         const search = searchParams.get("search") || ""
         const requestedSortBy = searchParams.get("sortBy") || "timestamp"

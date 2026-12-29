@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/database"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
+import { dashboardPage } from "@/lib/dashboard/pagination"
 import logger from "@/lib/core/logger"
 import { batchMetadata } from "@/service/database/batch-metadata"
 import { getMailgunMessageMetadata } from "@/lib/core/mailgun-metadata"
@@ -16,8 +17,7 @@ export async function GET(req: NextRequest) {
         }
 
         const searchParams = req.nextUrl.searchParams
-        const page = Math.max(1, parseInt(searchParams.get("page") || "1"))
-        const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") || "20")))
+        const { page, limit } = dashboardPage(searchParams)
         const search = searchParams.get("search") || ""
         const requestedSortBy = searchParams.get("sortBy") || "created"
         const sortBy = SORT_FIELDS.has(requestedSortBy) ? requestedSortBy : "created"

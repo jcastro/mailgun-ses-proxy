@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/database"
 import { newsletterMetrics } from "@/service/dashboard-metrics"
 import { getSessionFromCookies } from "@/lib/dashboard/auth"
+import { dashboardPage } from "@/lib/dashboard/pagination"
 import logger from "@/lib/core/logger"
 import { getMailgunMessageMetadata } from "@/lib/core/mailgun-metadata"
 import { batchMetadata } from "@/service/database/batch-metadata"
@@ -19,8 +20,8 @@ export async function GET(req: NextRequest, { params }: PathParam) {
 
         const { id } = await params
         const searchParams = req.nextUrl.searchParams
-        const page = Math.max(1, parseInt(searchParams.get("page") || "1"))
-        const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") || "20")))
+        const { page, limit } = dashboardPage(searchParams)
+        const errorPage = dashboardPage(searchParams, true)
 
         const batch = (await batchMetadata([id], getMailgunMessageMetadata)).get(id)
 
@@ -56,8 +57,9 @@ export async function GET(req: NextRequest, { params }: PathParam) {
             prisma.newsletterErrors.count({ where: { newsletterBatchId: id } }),
             prisma.newsletterErrors.findMany({
                 where: { newsletterBatchId: id },
-                orderBy: { created: "desc" },
-                take: 50,
+                orderBy: [{ created: "desc" }, { id: "desc" }],
+                skip: (errorPage.page - 1) * errorPage.limit,
+                take: errorPage.limit,
                 select: {
                     id: true,
                     toEmail: true,
@@ -109,6 +111,10 @@ export async function GET(req: NextRequest, { params }: PathParam) {
             errors: {
                 data: errors,
                 total: totalErrors,
+                pagination: {
+                    ...errorPage, total: totalErrors,
+                    totalPages: Math.ceil(totalErrors / errorPage.limit),
+                },
             },
         })
     } catch (error) {

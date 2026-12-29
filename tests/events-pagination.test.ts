@@ -4,6 +4,27 @@ import { fetchAnalyticsEvents, validateQueryParams } from "@/service/events-serv
 const h = vi.hoisted(() => ({ rows: vi.fn() }))
 vi.mock("@/service/events-service/event-data", () => ({ eventRows: h.rows }))
 
+it("filters actual batch tags before page limits, offsets and cursor selection", async () => {
+    const data = Array.from({ length: 95 }, (_, n) => ({
+        id: "n" + n, type: "opened", messageId: "m" + n, timestamp: new Date(5000 + n), rawEvent: "{}",
+        newsletter: { toEmail: "a" + n + "@example.org", newsletterBatch: { id: "b" + n, batchId: "b",
+            metadata: { subject: "spam", tags: [n % 23 ? "antispam" : "spam", "blog"], testMode: false },
+        } },
+    }))
+    h.rows.mockImplementation(async ({ skip, take, where }) => {
+        expect(where.newsletter.newsletterBatch.siteId).toBe("site-a")
+        return data.filter(r => !where.OR || r.timestamp > where.OR[0].timestamp.gt).slice(skip, skip + take)
+    })
+    const url = new URL("https://example.org/events?tags=spam%20AND%20blog&page=1&ascending=yes&limit=2")
+    const first = await fetchAnalyticsEvents(validateQueryParams(url.searchParams), "site-a", url.href)
+    expect(first.items.map(i => i.id)).toEqual(["n23-m23", "n46-m46"])
+    const next = new URL(first.paging.next)
+    const second = await fetchAnalyticsEvents(validateQueryParams(next.searchParams), "site-a", next.href)
+    expect(second.items.map(i => i.id)).toEqual(["n69-m69", "n92-m92"])
+    url.searchParams.set("tags", "absent")
+    expect((await fetchAnalyticsEvents(validateQueryParams(url.searchParams), "site-a", url.href)).items).toEqual([])
+})
+
 it("keeps a stable position on page two when an in-range row arrives before the offset", async () => {
     const ids = [8, 6, 4, 2]
     h.rows.mockImplementation(async ({ skip, take, orderBy, where }) => {
