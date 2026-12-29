@@ -41,7 +41,7 @@ export async function GET() {
             prisma.newsletterMessages.count({ where: { ...sentOnly, created: { gte: startOfWeek } } }),
             prisma.newsletterMessages.count({ where: { ...sentOnly, created: { gte: startOfMonth } } }),
             prisma.newsletterBatch.findMany({
-                orderBy: { created: "desc" },
+                orderBy: [{ created: "desc" }, { id: "desc" }],
                 take: 10,
                 select: {
                     id: true,
