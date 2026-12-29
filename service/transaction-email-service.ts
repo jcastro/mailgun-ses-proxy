@@ -40,18 +40,24 @@ export async function sendSystemMail(email: EmailPayload) {
     const resp = await sesSystemClient().send(cmd)
 
     if (resp.MessageId) {
-        const { id } = await prisma.systemMails.create({
-            select: { id: true },
-            data: {
-                messageId: resp.MessageId,
-                toEmail: email.to.join(","),
-                fromEmail: email.from,
-                subject: email.subject,
-                contents: email.html,
+        const messageId = resp.MessageId
+        const persist = process.env.PERSIST_SYSTEM_CONTENTS === "true"
+        const create = {
+            messageId, toEmail: email.to.join(","), fromEmail: email.from, status: "sent" as const,
+            subject: persist ? email.subject : "", contents: persist ? email.html : "",
+        }
+        // SES acceptance cannot be undone. Only repeat the idempotent local write.
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+                const { id } = await prisma.systemMails.upsert({
+                    where: { messageId }, select: { id: true }, create, update: {},
+                })
+                return { messageId, dbId: id }
+            } catch (err) {
+                if (attempt === 2) log.error({ err, messageId }, "SES accepted system mail but receipt was not persisted")
             }
-        })
-        log.debug({ messageId: resp.MessageId }, "SES accepted system mail")
-        return { messageId: resp.MessageId, dbId: id }
+        }
+        return { messageId, dbId: null }
     }
 
     log.error("SES returned no system mail message ID")
