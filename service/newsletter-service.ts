@@ -14,6 +14,7 @@ import {
 import { safeStringify } from "../lib/core/common"
 import { normalizeEmailAddress } from "../lib/core/email-address"
 import logger from "../lib/core/logger"
+import { classifyEntry, explicitRejection, SendPolicy, type Entry } from "./aws/send-policy"
 import { QUEUE_URL, sesNewsletterClient, sqsClient } from "./aws/awsHelper"
 import {
     Acceptance, confirmDispatches, deliveryKey, DISPATCH_TAG, releaseRejected, reserveDispatches,
@@ -21,7 +22,7 @@ import {
 import {
     createNewsletterBatchEntry,
     saveLocalSuppression,
-    createNewsletterErrorEntry,
+    createNewsletterErrors,
     getActiveSuppressedRecipients,
     getNewsletterSentRecipients,
     getNewsletterContent,
@@ -162,8 +163,11 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
     const maxConcurrent = getPositiveNumber(process.env.MAX_CONCURRENT, DEFAULT_MAX_CONCURRENT)
     const template = getBoolean(process.env.SES_BULK_SEND_ENABLED, true) ? buildBulkTemplate(contents) : null
     const bulkEnabled = template !== null
-    const bulkSendSize = bulkEnabled ? getBulkSendSize(process.env.SES_BULK_SEND_SIZE) : 1
+    const bulkSendSize = bulkEnabled
+        ? Math.min(getBulkSendSize(process.env.SES_BULK_SEND_SIZE), Math.max(1, Math.floor(rateLimit))) : 1
     const queue = new TaskQueue({ rateLimit, maxConcurrent })
+    const policy = new SendPolicy(rateLimit, () => queue.clear(), signal)
+    policy.check()
     const suppressedRecipients = await getActiveSuppressedRecipients(
         siteId,
         getRecipientAddresses(contents)
@@ -185,7 +189,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
 
         queuedCount += batch.length
         const task = queue.enqueue(
-            () => sendPreparedBatch(contents, batch, newsletterBatchId, siteId, emailBatchId, template),
+            () => sendPreparedBatch(contents, batch, newsletterBatchId, siteId, emailBatchId, template, policy),
             emailBatchId,
             batch.length
         ).then(() => { settledTasks++ }, () => { settledTasks++; failedTasks++ })
@@ -206,7 +210,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
     log.info({ siteId, emailBatchId, bulkEnabled, bulkSendSize, maxPendingTasks }, "processing newsletter batch")
     try {
         for (const prepared of preparePayloadIterator(contents, siteId, { deferContent: bulkEnabled })) {
-            signal?.throwIfAborted()
+            policy.check()
             emailCount++
             const toEmail = normalizeEmailAddress(getPreparedToEmail(prepared))
             if (!toEmail || alreadyQueuedOrSent.has(toEmail)) {
@@ -325,13 +329,9 @@ interface ClaimedRecipient {
 }
 
 function isBulkSendPermissionError(error: unknown) {
-    return error instanceof Error && error.name === "AccessDeniedException"
-        && (error.message.includes("SendBulkEmail") || error.message.includes("SendBulkTemplatedEmail"))
-}
-
-function isExplicitRejection(error: unknown) {
     const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
-    return status !== undefined && status >= 400 && status < 500 && status !== 408
+    return (status === undefined || status === 403) && error instanceof Error && error.name === "AccessDeniedException"
+        && (error.message.includes("SendBulkEmail") || error.message.includes("SendBulkTemplatedEmail"))
 }
 
 async function sendPreparedBatch(
@@ -340,8 +340,10 @@ async function sendPreparedBatch(
     newsletterBatchId: string,
     siteId: string,
     emailBatchId: string,
-    template: BulkTemplate | null
+    template: BulkTemplate | null,
+    policy: SendPolicy,
 ) {
+    policy.check()
     const preview = getBoolean(contents["o:testmode"], false)
     const keys = batch.map(item => deliveryKey(siteId, emailBatchId, newsletterBatchId, getPreparedToEmail(item), preview))
     const { owned, pending } = await reserveDispatches(newsletterBatchId, keys)
@@ -351,23 +353,35 @@ async function sendPreparedBatch(
     })
     if (claimed.length) {
         const bulk = template !== null && claimed.length > 1
-        let results: { Status?: string, MessageId?: string, Error?: string }[]
+        let results: Entry[]
+        let refund: () => void
+        try {
+            refund = await policy.acquire(claimed.length)
+            policy.check()
+        } catch (error) {
+            // These claims never reached the SDK.
+            await releaseRejected(claimed.map(item => item.id))
+            throw error
+        }
         try {
             results = await submitToSes(contents, claimed, bulk ? template : null)
         } catch (error) {
             if (bulk && isBulkSendPermissionError(error)) {
+                refund()
                 // No bulk entry was accepted. Reserve each fallback only when
                 // ready to send it, so a crash cannot strand the rest.
                 await releaseRejected(claimed.map(item => item.id))
                 log.warn({ newsletterBatchId }, "SES bulk permission denied, using individual sends")
                 for (const { prepared } of claimed) {
-                    await sendPreparedBatch(contents, [prepared], newsletterBatchId, siteId, emailBatchId, null)
+                    await sendPreparedBatch(contents, [prepared], newsletterBatchId, siteId, emailBatchId, null, policy)
                 }
                 if (pending) throw new Error("Unconfirmed earlier sends in fallback batch")
                 return
             } else {
-                if (isExplicitRejection(error)) {
-                    await recordRejections(claimed.map(item => ({ ...item, reason: (error as Error).name })), newsletterBatchId)
+                const reason = explicitRejection(error)
+                if (reason) {
+                    policy.refuse(reason)
+                    await recordRejections(claimed.map(item => ({ ...item, reason })), newsletterBatchId)
                 } else {
                     log.error({ newsletterBatchId, count: claimed.length }, "Uncertain SES result; reservations retained")
                 }
@@ -378,16 +392,21 @@ async function sendPreparedBatch(
         // rejection. Missing/malformed results also retain their reservations.
         const accepted: Acceptance[] = []
         const rejected: (ClaimedRecipient & { reason: string })[] = []
+        const ids = results.flatMap(row => row?.MessageId ? [row.MessageId] : [])
+        if (results.length !== claimed.length || new Set(ids).size !== ids.length) {
+            throw new Error("Cannot correlate bulk SES response; reservations retained")
+        }
         for (const [index, item] of claimed.entries()) {
-            const result = results[index]
-            if (result?.Status === "SUCCESS" && result.MessageId) {
+            const result = classifyEntry(results[index])
+            if (result.accepted) {
                 const { toEmail, recipientData, formattedContents } = getPreparedRecipientData(item.prepared)
                 accepted.push({
                     id: item.id, newsletterBatchId, toEmail, recipientData,
-                    messageId: result.MessageId, formatedContents: formattedContents,
+                    messageId: result.accepted, formatedContents: formattedContents,
                 })
-            } else if (result?.Status && result.Status !== "SUCCESS" && !result.MessageId) {
-                rejected.push({ ...item, reason: result.Status })
+            } else if (result.rejected) {
+                policy.refuse(result.rejected)
+                rejected.push({ ...item, reason: result.rejected })
             }
         }
         // A failed acceptance write must not strand explicit rejections. Wait for
@@ -435,8 +454,8 @@ async function submitToSes(contents: MailgunMessage, claimed: ClaimedRecipient[]
 async function recordRejections(rejections: (ClaimedRecipient & { reason: string })[], newsletterBatchId: string) {
     if (!rejections.length) return
     await releaseRejected(rejections.map(row => row.id))
-    for (const { id, prepared, reason } of rejections) {
+    await createNewsletterErrors(rejections.map(({ id, prepared, reason }) => {
         const { toEmail, recipientData, formattedContents } = getPreparedRecipientData(prepared)
-        await createNewsletterErrorEntry(id, reason || "SES rejected request", newsletterBatchId, toEmail, recipientData, formattedContents)
-    }
+        return { messageId: id, error: reason, newsletterBatchId, toEmail, recipientData, formatedContents: formattedContents }
+    }))
 }

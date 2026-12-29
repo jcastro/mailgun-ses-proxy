@@ -69,25 +69,8 @@ export function saveLocalSuppression(
     })
 }
 
-export async function createNewsletterErrorEntry(
-    messageId: string,
-    errorMessage: string,
-    batchId: string,
-    toEmail: string,
-    recipientData: string,
-    formatedContents = ""
-) {
-    return prisma.newsletterErrors.create({
-        select: { id: true },
-        data: {
-            error: errorMessage,
-            newsletterBatchId: batchId,
-            messageId: messageId,
-            formatedContents,
-            recipientData,
-            toEmail
-        },
-    })
+export function createNewsletterErrors(data: Prisma.NewsletterErrorsCreateManyInput[]) {
+    return prisma.newsletterErrors.createMany({ data })
 }
 
 export function shouldPersistNewsletterFormattedContents() {

@@ -46,22 +46,22 @@ describe('Issue 1: AWS client singletons', () => {
 })
 
 // ============================================================
-// Issue 2: createNewsletterErrorEntry swapped params (db.ts)
+// Issue 2: createNewsletterErrors swapped params (db.ts)
 // ============================================================
-describe('Issue 2: createNewsletterErrorEntry parameter order', () => {
+describe('Issue 2: createNewsletterErrors parameter order', () => {
   beforeEach(() => {
     vi.resetModules()
   })
 
-  it('should store error as the error column and siteId as messageId', async () => {
+  it('should store error as the error column and preserve each messageId', async () => {
     const mockCreate = vi.fn().mockResolvedValue({})
     vi.doMock('@/lib/database', () => ({
       prisma: {
-        newsletterErrors: { create: mockCreate },
+        newsletterErrors: { createMany: mockCreate },
       },
     }))
 
-    const { createNewsletterErrorEntry } = await import('@/service/database/db')
+    const { createNewsletterErrors } = await import('@/service/database/db')
 
     const messageId = 'temp-msg-id-123'
     const errorMessage = 'SES rate limit exceeded'
@@ -69,13 +69,13 @@ describe('Issue 2: createNewsletterErrorEntry parameter order', () => {
     const toEmail = 'test@example.com'
     const recipientData = '{}'
 
-    await createNewsletterErrorEntry(messageId, errorMessage, batchId, toEmail, recipientData)
+    await createNewsletterErrors([{ messageId, error: errorMessage, newsletterBatchId: batchId, toEmail, recipientData, formatedContents: "" }])
 
     const createArg = mockCreate.mock.calls[0][0]
     // The error column should contain the actual error message
-    expect(createArg.data.error).toBe(errorMessage)
+    expect(createArg.data[0].error).toBe(errorMessage)
     // The messageId column should NOT contain the error message
-    expect(createArg.data.messageId).not.toBe(errorMessage)
+    expect(createArg.data[0].messageId).toBe(messageId)
   })
 })
 
@@ -98,7 +98,7 @@ describe('Issue 3: sendMail null content handling', () => {
       getNewsletterContent: vi.fn().mockResolvedValue(null),
       createNewsletterBatchEntry: vi.fn(),
       createNewsletterEntry: vi.fn(),
-      createNewsletterErrorEntry: vi.fn(),
+      createNewsletterErrors: vi.fn(),
       saveNewsletterNotification: vi.fn(),
       getNewsletterSentRecipients: vi.fn().mockResolvedValue(new Set()),
       getActiveSuppressedRecipients: vi.fn().mockResolvedValue(new Map()),
@@ -151,7 +151,7 @@ describe('Issue 4: Invalid messages marked for SQS deletion', () => {
       getNewsletterContent: vi.fn(),
       createNewsletterBatchEntry: vi.fn(),
       createNewsletterEntry: vi.fn(),
-      createNewsletterErrorEntry: vi.fn(),
+      createNewsletterErrors: vi.fn(),
       saveNewsletterNotification: vi.fn(),
       getNewsletterSentRecipients: vi.fn().mockResolvedValue(new Set()),
       getActiveSuppressedRecipients: vi.fn().mockResolvedValue(new Map()),
@@ -194,7 +194,7 @@ describe('Issue 4: Invalid messages marked for SQS deletion', () => {
       getNewsletterContent: vi.fn(),
       createNewsletterBatchEntry: vi.fn(),
       createNewsletterEntry: vi.fn(),
-      createNewsletterErrorEntry: vi.fn(),
+      createNewsletterErrors: vi.fn(),
       saveNewsletterNotification: vi.fn(),
       getNewsletterSentRecipients: vi.fn().mockResolvedValue(new Set()),
       getActiveSuppressedRecipients: vi.fn().mockResolvedValue(new Map()),
