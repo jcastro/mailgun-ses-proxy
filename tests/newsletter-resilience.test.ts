@@ -173,6 +173,28 @@ describe("Newsletter resilience", () => {
         expect(times[2] - times[0]).toBeGreaterThanOrEqual(666)
     })
 
+    it("keeps a rolling 12/s budget for six consecutive Ghost batches with bulk size 10", async () => {
+        vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] })
+        vi.stubEnv("RATE_LIMIT", "12")
+        const times: number[] = []
+        h.ses.mockImplementation(({ input }) => {
+            const bulk = input.BulkEmailEntries
+            const accepted = () => ({ Status: "SUCCESS", MessageId: "id-" + times.push(performance.now()) })
+            return bulk ? { BulkEmailEntryResults: bulk.map(accepted) } : accepted()
+        })
+        const send = async () => {
+            for (let i = 0; i < 6; i++) {
+                h.get.mockResolvedValueOnce(batch(21, "group-" + i + "-"))
+                expect(await validateAndSend(msg(String(i)))).toBe("delete")
+            }
+        }
+        const done = send()
+        await vi.runAllTimersAsync()
+        await done
+        expect(times).toHaveLength(126)
+        for (let i = 12; i < times.length; i++) expect(times[i] - times[i-12]).toBeGreaterThanOrEqual(1000)
+    })
+
     it("caps the size of a bulk request to the configured per-second budget", async () => {
         vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] })
         vi.stubEnv("RATE_LIMIT", "2")

@@ -15,7 +15,7 @@ import {
 import { safeStringify } from "../lib/core/common"
 import { normalizeEmailAddress } from "../lib/core/email-address"
 import logger from "../lib/core/logger"
-import { classifyEntry, explicitRejection, SendPolicy, type Entry } from "./aws/send-policy"
+import { bulkSize, classifyEntry, explicitRejection, SendPolicy, type Entry } from "./aws/send-policy"
 import { QUEUE_URL, sesNewsletterClient, sqsClient } from "./aws/awsHelper"
 import {
     Acceptance, confirmDispatches, deliveryKey, DISPATCH_TAG, releaseRejected, reserveDispatches,
@@ -177,7 +177,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
     const template = getBoolean(process.env.SES_BULK_SEND_ENABLED, true) ? buildBulkTemplate(contents) : null
     const bulkEnabled = template !== null
     const bulkSendSize = bulkEnabled
-        ? Math.min(getBulkSendSize(process.env.SES_BULK_SEND_SIZE), Math.max(1, Math.floor(rateLimit))) : 1
+        ? bulkSize(rateLimit, getBulkSendSize(process.env.SES_BULK_SEND_SIZE)) : 1
     const queue = new TaskQueue({ rateLimit, maxConcurrent })
     const policy = new SendPolicy(rateLimit, () => queue.clear(), signal)
     policy.check()

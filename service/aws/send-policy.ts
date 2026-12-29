@@ -43,6 +43,15 @@ export function classifyEntry(entry: Entry | undefined) {
 // Keep the clock across Ghost chunks, without retaining recipients or payloads.
 let nextStart = 0
 let pausedUntil = 0
+const starts: { at: number, count: number }[] = []
+let used = 0
+
+// For example, at 12/s with a cap of 10, use 6+6 rather than 10+10
+// (a burst) or only 10 per second (wasted capacity).
+export function bulkSize(rate: number, cap: number) {
+    const budget = Math.max(1, Math.floor(rate))
+    return Math.max(1, Math.floor(budget / Math.ceil(budget / cap)))
+}
 
 export class SendPolicy {
     private stopped = false
@@ -65,15 +74,31 @@ export class SendPolicy {
         for (;;) {
             this.check()
             const now = performance.now()
-            const wait = nextStart - now
-            if (wait >= 1) {
-                await new Promise(resolve => { setTimeout(resolve, Math.ceil(wait)) })
+            while (starts.length && starts[0].at + 1000 <= now) used -= starts.shift()!.count
+            const full = starts.length > 0 && used + count > Math.max(1, Math.floor(this.rate))
+            const wait = Math.max(nextStart, full ? starts[0].at + 1000 : 0) - now
+            if (full || wait >= 1) {
+                await new Promise(resolve => { setTimeout(resolve, Math.max(1, Math.ceil(wait))) })
                 continue
             }
+            const at = Math.ceil(now)
+            let slot = starts.at(-1)
+            if (!slot || slot.at !== at) {
+                slot = { at, count: 0 }
+                starts.push(slot)
+            }
+            slot.count += count
+            used += count
             const until = now + count * 1000 / this.rate
             nextStart = until
             // Only a definitive denial of the entire bulk operation can refund its slot.
-            return () => { if (nextStart === until) nextStart = 0 }
+            return () => {
+                if (starts.includes(slot)) {
+                    used -= count
+                    slot.count -= count
+                }
+                if (nextStart === until) nextStart = 0
+            }
         }
     }
 }
