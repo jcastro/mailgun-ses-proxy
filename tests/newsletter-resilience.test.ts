@@ -5,7 +5,8 @@ let validateAndSend: typeof import("@/service/newsletter-service").validateAndSe
 
 const h = vi.hoisted(() => ({
     get: vi.fn(), ses: vi.fn(), sqs: vi.fn(), released: vi.fn(),
-    error: vi.fn(), confirmed: vi.fn(), create: vi.fn(),
+    error: vi.fn(), confirmed: vi.fn(), create: vi.fn(), omitted: vi.fn(),
+    suppression: vi.fn(), transaction: vi.fn(), lookup: vi.fn(),
 }))
 vi.unmock("@/service/newsletter-service")
 vi.mock("@/lib/database", () => ({ prisma: { $queryRaw: async () => [1] } }))
@@ -19,10 +20,17 @@ vi.mock("@aws-sdk/client-sesv2", () => ({
 }))
 vi.mock("@/service/database/db", () => ({
     getNewsletterContent: h.get,
-    getActiveSuppressedRecipients: async () => new Map(),
+    getActiveSuppressedRecipients: h.lookup,
     getNewsletterSentRecipients: async () => new Set(),
     shouldPersistNewsletterFormattedContents: () => false,
-    createNewsletterErrors: h.error, saveLocalSuppression: vi.fn(),
+    createNewsletterErrors: h.error, saveLocalSuppression: h.omitted,
+    prisma: { $transaction: h.transaction },
+    getNewsletterMessage: async () => ({ id: "past" }),
+    getNewsletterMessageForSuppression: async () => ({
+        toEmail: "a10@example.org", newsletterBatchId: "past", newsletterBatch: { siteId: "example" },
+    }),
+    saveNewsletterNotification: vi.fn(),
+    upsertRecipientSuppression: h.suppression,
     createNewsletterBatchEntry: h.create,
 }))
 vi.mock("@/service/database/dispatch", async original => ({
@@ -57,6 +65,7 @@ beforeEach(async () => {
     vi.stubEnv("LOG_LEVEL", "silent")
     validateAndSend = (await import("@/service/newsletter-service")).validateAndSend
     h.create.mockResolvedValue({ id: "batch" })
+    h.lookup.mockResolvedValue(new Map())
     h.sqs.mockResolvedValue({ MessageId: "example" })
 })
 afterEach(() => {
@@ -65,6 +74,46 @@ afterEach(() => {
 })
 
 describe("Newsletter resilience", () => {
+    it.each(["commit", "rollback", "other-site", "last"])("checks queued addresses during %s", async mode => {
+        vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] })
+        const { handleNewsletterEmailEvent } = await import("@/service/events-service")
+        const total = mode === "last" ? 11 : 12
+        h.get.mockResolvedValue(batch(total))
+        h.suppression.mockResolvedValue({
+            active: true, reason: "unsubscribe", siteId: mode === "other-site" ? "other" : "example",
+            source: "ses-subscription", email: "a10@example.org", failureCount: 0,
+        })
+        h.transaction.mockImplementation(async fn => {
+            const result = await fn({})
+            if (mode === "rollback") throw new Error("failed commit")
+            return result
+        })
+        const recipients: string[] = []
+        h.ses.mockImplementation(async ({ input }) => {
+            if (!recipients.length) {
+                const event = handleNewsletterEmailEvent({ MessageId: "unsubscribe", Body: JSON.stringify({
+                    eventType: "Subscription", subscription: { unsubscribeAll: true },
+                    mail: { messageId: "past", tags: { siteId: ["example"], batchId: ["past"] } },
+                }) })
+                if (mode === "rollback") await expect(event).rejects.toThrow("failed commit")
+                else await event
+            }
+            const accept = (item: { Destination: { ToAddresses: string[] } }) => ({
+                Status: "SUCCESS", MessageId: "id-" + recipients.push(item.Destination.ToAddresses[0]),
+            })
+            return input.BulkEmailEntries ? { BulkEmailEntryResults: input.BulkEmailEntries.map(accept) } : accept(input)
+        })
+        const done = validateAndSend(msg("newsletter"))
+        await vi.runAllTimersAsync()
+        expect(await done).toBe("delete")
+        expect(h.suppression).toHaveBeenCalledTimes(1)
+        expect(h.lookup).toHaveBeenCalledTimes(1)
+        const blocked = mode === "commit" || mode === "last"
+        expect(recipients).toEqual(batch(total).to.filter((_, i) => !blocked || i !== 10))
+        expect(h.omitted).toHaveBeenCalledTimes(blocked ? 1 : 0)
+        expect(h.released).toHaveBeenCalledTimes(blocked ? 1 : 0)
+    })
+
     it("signals degraded readiness when SELECT 1 works but every batch read fails in three polls", async () => {
         for (const id of ["one", "two", "three"]) h.sqs.mockResolvedValueOnce({ Messages: [msg(id)] })
         h.sqs.mockResolvedValue({ Messages: [] })
@@ -173,26 +222,34 @@ describe("Newsletter resilience", () => {
         expect(times[2] - times[0]).toBeGreaterThanOrEqual(666)
     })
 
-    it("keeps a rolling 12/s budget for six consecutive Ghost batches with bulk size 10", async () => {
+    it.each([1, 4])("keeps a rolling 12/s budget over 5,068 recipients with concurrency %i", async concurrency => {
         vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] })
         vi.stubEnv("RATE_LIMIT", "12")
+        vi.stubEnv("MAX_CONCURRENT", String(concurrency))
         const times: number[] = []
+        const recipients = new Set<string>()
         h.ses.mockImplementation(({ input }) => {
             const bulk = input.BulkEmailEntries
-            const accepted = () => ({ Status: "SUCCESS", MessageId: "id-" + times.push(performance.now()) })
-            return bulk ? { BulkEmailEntryResults: bulk.map(accepted) } : accepted()
+            const accepted = (entry: { Destination: { ToAddresses: string[] } }) => {
+                recipients.add(entry.Destination.ToAddresses[0])
+                return { Status: "SUCCESS", MessageId: "id-" + times.push(performance.now()) }
+            }
+            return bulk ? { BulkEmailEntryResults: bulk.map(accepted) } : accepted(input)
         })
         const send = async () => {
-            for (let i = 0; i < 6; i++) {
-                h.get.mockResolvedValueOnce(batch(21, "group-" + i + "-"))
+            for (const [i, size] of [1000, 1000, 1000, 1000, 1000, 68].entries()) {
+                h.get.mockResolvedValueOnce(batch(size, "group-" + i + "-"))
                 expect(await validateAndSend(msg(String(i)))).toBe("delete")
             }
         }
         const done = send()
         await vi.runAllTimersAsync()
         await done
-        expect(times).toHaveLength(126)
-        for (let i = 12; i < times.length; i++) expect(times[i] - times[i-12]).toBeGreaterThanOrEqual(1000)
+        expect(times).toHaveLength(5068)
+        expect(recipients.size).toBe(5068)
+        expect(h.lookup).toHaveBeenCalledTimes(6)
+        expect(times.every((t, i) => i < 12 || t - times[i-12] >= 1000)).toBe(true)
+        expect(times.at(-1)).toBeLessThan(430_000)
     })
 
     it("caps the size of a bulk request to the configured per-second budget", async () => {

@@ -6,6 +6,7 @@ All notable changes are tracked through GitHub Releases.
 
 - Detect repeated sender failures across idle polls, drain current work on shutdown, stop scheduling on account/configuration pauses and bound rejection writes to a single group.
 - Enforce a process-wide rolling recipient budget across Ghost batches and individual fallback. Hold ambiguous SES responses for reconciliation rather than silently permitting another send.
+- Skip recipients newly suppressed by the local event worker during a running batch, including work waiting for SES quota. Keep uncommitted changes and other sites isolated.
 - Validate Ghost forms before enqueue, protect one-click unsubscribe links, distinguish topic changes from global unsubscribes and treat template failures as internal diagnostics. Carry an event cursor alongside numeric offsets.
 - Track exact Ghost fragment retries and SQS receipts. Read small metadata projections for new batches, with bounded legacy fallback. Usage responses now distinguish sent and locally suppressed records.
 - Never ask the caller to retry a confirmed transactional send just because local recording failed. Do not retain transactional HTML or subjects by default. Split build/runtime images and run lint in CI.
