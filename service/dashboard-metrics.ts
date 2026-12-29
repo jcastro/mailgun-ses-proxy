@@ -39,7 +39,7 @@ async function unresolvedFailures(newsletterBatchId?: string) {
     while (true) {
         const rows: {id: string, messageId: string, rawEvent: string}[] = await prisma.newsletterNotifications.findMany({
             where: {
-                type: { in: ["failed", "delayed"] },
+                type: { in: ["failed", "delayed", "rendering-failed"] },
                 ...(cursor ? { OR: [
                     { messageId: { gt: cursor.messageId } },
                     { messageId: cursor.messageId, id: { gt: cursor.id } },

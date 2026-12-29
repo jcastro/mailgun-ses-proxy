@@ -1,4 +1,6 @@
 import { MailgunEvents, MailgunRecipientVariables } from "@/types/default"
+import { InputError } from "@/lib/input-error"
+import { normalizeEmailAddress, splitAddresses } from "./email-address"
 import { BulkEmailEntry, MessageHeader, SendBulkEmailRequest, SendEmailRequest } from "@aws-sdk/client-sesv2"
 import type { NewsletterNotifications, NewsletterBatch } from "../generated"
 import {
@@ -54,27 +56,24 @@ function doSubstitution(inputText: string | undefined, substitutions: RecipientV
 }
 
 function parseRecipientVariables(value: unknown): MailgunRecipientVariables {
-    if (!value) return {} as MailgunRecipientVariables
-    if (typeof value === "object") return value as MailgunRecipientVariables
-
-    try {
-        return JSON.parse(String(value)) as MailgunRecipientVariables
-    } catch {
-        return {} as MailgunRecipientVariables
+    if (value === undefined) return {}
+    const invalid = () => new InputError("Invalid recipient-variables map")
+    if (typeof value === "string") {
+        try { value = JSON.parse(value) } catch { throw invalid() }
     }
-}
-
-function asArray(value: unknown): string[] {
-    if (!value) return []
-    if (Array.isArray(value)) return value.map(String).filter(Boolean)
-    return [String(value)].filter(Boolean)
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid()
+    const normalized: MailgunRecipientVariables = Object.create(null)
+    for (const [email, variables] of Object.entries(value)) {
+        const key = normalizeEmailAddress(email)
+        if (!key || !variables || typeof variables !== "object" || Array.isArray(variables)) throw invalid()
+        if (Object.hasOwn(normalized, key)) throw new InputError("Ambiguous recipient-variables map")
+        normalized[key] = variables
+    }
+    return normalized
 }
 
 function asAddressList(value: unknown): string[] | undefined {
-    const addresses = asArray(value)
-        .flatMap((item) => item.split(","))
-        .map((item) => item.trim())
-        .filter(Boolean)
+    const addresses = splitAddresses(value)
 
     return addresses.length ? addresses : undefined
 }
@@ -179,9 +178,9 @@ function buildReplacementTemplateData(keys: string[], recipientVariables: Recipi
 
     for (const key of keys) {
         const value = recipientVariables[key as keyof RecipientVariables]
-        data[key] = value === undefined || value === null
+        data[key] = !Object.hasOwn(recipientVariables, key)
             ? `%recipient.${key}%`
-            : String(value)
+            : String(value ?? "")
     }
 
     return JSON.stringify(data)
@@ -192,10 +191,26 @@ export interface PreparedEmail {
     recipientVariables: RecipientVariables
 }
 
-type PreparePayloadOptions = { deferContent?: boolean }
+type PreparePayloadOptions = { deferContent?: boolean, variables?: MailgunRecipientVariables, receivers?: string[] }
 
 export function getRecipientAddresses(input: any) {
     return asAddressList(input.to) || []
+}
+
+export function validateRecipientVariables(input: any, addresses: string[]) {
+    const variables = parseRecipientVariables(input["recipient-variables"])
+    const headers = getMailgunHeaderTemplates(input)
+        .filter(h => /^list-unsubscribe(-post)?$/i.test(h.name))
+    if (!headers.length) return variables
+    for (const address of addresses) {
+        const row = variables[normalizeEmailAddress(address)] || {}
+        const rendered = buildMailgunHeaders(headers, row, input["h:List-Unsubscribe"], input["h:List-Unsubscribe-Post"])
+        const link = rendered.find(h => h.Name?.toLowerCase() === "list-unsubscribe")?.Value
+        if (!link || /%recipient\./i.test(link) || (input["h:List-Unsubscribe-Post"] && !/<https:\/\/[^<>\s]+>/i.test(link))) {
+            throw new InputError("Missing or unresolved List-Unsubscribe link")
+        }
+    }
+    return variables
 }
 
 function deferredData(value: string | undefined, variables: RecipientVariables, defer: boolean) {
@@ -205,8 +220,8 @@ function deferredData(value: string | undefined, variables: RecipientVariables, 
 }
 
 export function* preparePayloadIterator(input: any, siteId: string, options: PreparePayloadOptions = {}): Generator<PreparedEmail> {
-    const recepientVariables = parseRecipientVariables(input["recipient-variables"])
-    const receivers = getRecipientAddresses(input)
+    const variables = options.variables ?? parseRecipientVariables(input["recipient-variables"])
+    const receivers = options.receivers ?? getRecipientAddresses(input)
     const replyTo = asAddressList(input["h:Reply-To"])
     const cc = asAddressList(input["h:Cc"])
     const bcc = asAddressList(input["h:Bcc"])
@@ -216,7 +231,7 @@ export function* preparePayloadIterator(input: any, siteId: string, options: Pre
 
     for (const receiverEmail of receivers) {
         const recipientEmail = String(receiverEmail)
-        const recipientVariables = recepientVariables[recipientEmail] || {}
+        const recipientVariables = variables[normalizeEmailAddress(recipientEmail)] || {}
         const headers = buildMailgunHeaders(headerTemplates, recipientVariables, unsubscribeTemplate, unsubscribePost)
         const destination = {
             ToAddresses: [recipientEmail],
@@ -309,10 +324,11 @@ const awsToMailgunType = {
     Bounce: "Failed",
     // None: "Stored", <- not aws type
     Complaint: "Complained",
-    Subscription: "Unsubscribed",
+    Subscription: "SubscriptionChanged",
     Click: "Clicked",
     Open: "Opened",
-    RenderingFailure: "Failed",
+    RenderingFailure: "Rendering-Failed",
+    "Rendering Failure": "Rendering-Failed",
     DeliveryDelay: "Delayed",
     Delivery: "Delivered",
     Send: "Accepted",
@@ -368,7 +384,8 @@ type SESEventPayload = {
     open?: { timestamp?: string | Date, ipAddress?: string, userAgent?: string }
     click?: { timestamp?: string | Date, ipAddress?: string, userAgent?: string, link?: string }
     failure?: { timestamp?: string | Date, errorMessage?: string }
-    subscription?: { timestamp?: string | Date, unsubscribeAll?: boolean, topicName?: string }
+    subscription?: { timestamp?: string | Date, unsubscribeAll?: boolean, topicName?: string,
+        newTopicPreferences?: { unsubscribeAll?: boolean } }
 }
 
 type EventEnvelope = (SESEventPayload & { Type?: undefined })
@@ -430,7 +447,7 @@ export function classifyNotificationSuppression(event: NotificationEvent): Suppr
         }
     }
 
-    if (originalSESEvent.eventType === "Subscription") {
+    if (originalSESEvent.eventType === "Subscription" && isGlobalUnsubscribe(originalSESEvent)) {
         return {
             shouldSuppress: true,
             incrementFailureCount: false,
@@ -540,10 +557,16 @@ function truncateMailgunError(value: unknown, fallback: string) {
     return message.slice(0, 2000)
 }
 
+function isGlobalUnsubscribe(event: SESEventPayload) {
+    const prefs = event.subscription?.newTopicPreferences ?? event.subscription
+    return prefs?.unsubscribeAll === true
+}
+
 export function parseNotificationEvent(messageId: string, inputEvent: string): NotificationEvent {
     const envelope: EventEnvelope = JSON.parse(inputEvent)
     const event = unwrapSnsEvent(envelope)
-    const mailgunType = awsToMailgunType[event.eventType] || "unknown"
+    const mailgunType = event.eventType === "Subscription" && isGlobalUnsubscribe(event)
+        ? "Unsubscribed" : awsToMailgunType[event.eventType] || "unknown"
 
     return {
         // SNS retries can create different SQS messages for the same notification.
@@ -660,7 +683,7 @@ export function formatAsMailgunEvent(event: MailgunEventPayload[], url: string) 
             }
         }
 
-        if (originalSESEvent && (eventType == "Reject" || eventType == "RenderingFailure")) {
+        if (originalSESEvent && (eventType === "Reject" || eventType === "RenderingFailure" || eventType === "Rendering Failure")) {
             const errorMessage = originalSESEvent.reject?.reason || originalSESEvent.failure?.errorMessage || "Rejected"
             out["severity"] = "permanent"
             out["reason"] = errorMessage
@@ -677,7 +700,7 @@ export function formatAsMailgunEvent(event: MailgunEventPayload[], url: string) 
             out["reason"] = originalSESEvent.complaint?.complaintFeedbackType || "complained"
         }
 
-        if (originalSESEvent && eventType == "Subscription") {
+        if (originalSESEvent && eventType === "Subscription" && isGlobalUnsubscribe(originalSESEvent)) {
             out["severity"] = "permanent"
             out["reason"] = originalSESEvent.subscription?.topicName || "unsubscribed"
         }

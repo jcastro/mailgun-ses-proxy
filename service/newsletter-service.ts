@@ -10,6 +10,7 @@ import {
     PreparedEmail,
     prepareBulkEmailRequest,
     preparePayloadIterator,
+    validateRecipientVariables,
 } from "../lib/core/aws-utils"
 import { safeStringify } from "../lib/core/common"
 import { normalizeEmailAddress } from "../lib/core/email-address"
@@ -70,11 +71,13 @@ export function validateNewsletterMessage(message: MailgunMessage) {
         }
     }
     if (!String(message.from || "").trim()) throw new InputError("from is required")
-    if (!normalizeRecipientList(message.to).length) throw new InputError("to is required")
+    const receivers = getRecipientAddresses(message)
+    if (!receivers.length) throw new InputError("to is required")
     if (!String(message.subject || "").trim()) throw new InputError("subject is required")
     if (!String(message.html || "").trim() && !String(message.text || "").trim()) {
         throw new InputError("html or text content is required")
     }
+    return { receivers, variables: validateRecipientVariables(message, receivers) }
 }
 
 function getPreparedToEmail(prepared: PreparedEmail) {
@@ -155,7 +158,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
     if (!contents) {
         throw new Error(`Newsletter batch not found: ${newsletterBatchId}`)
     }
-    validateNewsletterMessage(contents)
+    const recipients = validateNewsletterMessage(contents)
 
     const emailBatchId = contents["v:email-id"]
     const alreadyQueuedOrSent = await getNewsletterSentRecipients(newsletterBatchId)
@@ -170,7 +173,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
     policy.check()
     const suppressedRecipients = await getActiveSuppressedRecipients(
         siteId,
-        getRecipientAddresses(contents)
+        recipients.receivers
     )
 
     let queuedCount = 0
@@ -209,7 +212,7 @@ async function processBatch(siteId: string, newsletterBatchId: string, signal?: 
     const startedAt = performance.now()
     log.info({ siteId, emailBatchId, bulkEnabled, bulkSendSize, maxPendingTasks }, "processing newsletter batch")
     try {
-        for (const prepared of preparePayloadIterator(contents, siteId, { deferContent: bulkEnabled })) {
+        for (const prepared of preparePayloadIterator(contents, siteId, { ...recipients, deferContent: bulkEnabled })) {
             policy.check()
             emailCount++
             const toEmail = normalizeEmailAddress(getPreparedToEmail(prepared))
