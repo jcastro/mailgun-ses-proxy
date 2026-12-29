@@ -31,7 +31,7 @@ export const sesSystemClient = () => {
     const regions = parseRegionList(process.env.SES_REGION)
     const region = process.env.SES_TRANSACTIONAL_REGION || regions[0]
     if (!region) throw new Error("env SES_TRANSACTIONAL_REGION is not defined")
-    _sesSystemClient = new SESv2Client({ region })
+    _sesSystemClient = new SESv2Client({ region, maxAttempts: 1 })
     return _sesSystemClient
 }
 
